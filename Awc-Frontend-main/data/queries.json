@@ -1,0 +1,36 @@
+[
+  {
+    "id": "q-1",
+    "user_id": "u-seed-1",
+    "name": "Karthik Raja",
+    "email": "karthik.r@psgtech.ac.in",
+    "phone": "9876543210",
+    "activity_title": "Emergency Rescue",
+    "query_type": "Incident / Emergency Rescue",
+    "subject": "Limping stray dog near Mech lab block",
+    "description": "Found a brown stray dog with a limping left front paw near the mechanical workshop back gate. Need rescue / first aid team assistance.",
+    "location": "Mech Lab Back Gate",
+    "urgency": "high",
+    "status": "in_progress",
+    "reply": "Our rescue volunteer Vignesh (Mechanical 3rd yr) has visited with the first aid kit and applied antiseptic dressing. We will monitor closely during the evening patrol.",
+    "replied_at": "2026-07-20T10:30:00.000Z",
+    "created_at": "2026-07-20T08:15:00.000Z"
+  },
+  {
+    "id": "q-2",
+    "user_id": "u-seed-2",
+    "name": "Divya Bharathi",
+    "email": "divya.b@psgtech.ac.in",
+    "phone": "9843219876",
+    "activity_title": "Campus Feeding",
+    "query_type": "Feeding Schedule & Zones",
+    "subject": "Feeding timings during semester exams",
+    "description": "Will the morning 6 AM feeding routine continue without change during the upcoming semester exams? Can day-scholars join on weekends?",
+    "location": "Hostel Zone D",
+    "urgency": "low",
+    "status": "resolved",
+    "reply": "Yes! Animal care never stops. A dedicated rotation of day-scholars and local volunteers will handle the 6 AM rounds throughout exam weeks. You are warmly welcome to join the Saturday team!",
+    "replied_at": "2026-07-18T16:00:00.000Z",
+    "created_at": "2026-07-18T14:20:00.000Z"
+  }
+]

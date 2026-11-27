@@ -1,0 +1,68 @@
+[
+  {
+    "id": "tm0",
+    "initials": "RK",
+    "role": "Faculty Coordinator",
+    "name": "Dr. Ramesh Kannan",
+    "dept": "Dept. of Biotechnology",
+    "bio": "Professor, mentor and AWC's quiet backbone since 2020. You will find him at every 6 a.m. feeding round, thermos in hand.",
+    "is_faculty": true,
+    "image": ""
+  },
+  {
+    "id": "tm1",
+    "initials": "AK",
+    "role": "Secretary",
+    "name": "Ananya Krishnan",
+    "dept": "CSE · Final Year",
+    "is_faculty": false
+  },
+  {
+    "id": "tm2",
+    "initials": "VB",
+    "role": "Joint Secretary",
+    "name": "Vignesh Balaji",
+    "dept": "Mechanical · Third Year",
+    "is_faculty": false
+  },
+  {
+    "id": "tm3",
+    "initials": "PS",
+    "role": "Treasurer",
+    "name": "Priya Sundaram",
+    "dept": "ECE · Third Year",
+    "is_faculty": false
+  },
+  {
+    "id": "tm4",
+    "initials": "KR",
+    "role": "Technical Lead",
+    "name": "Karthik R.",
+    "dept": "IT · Second Year",
+    "is_faculty": false
+  },
+  {
+    "id": "tm5",
+    "initials": "MN",
+    "role": "Media Head",
+    "name": "Meera Nair",
+    "dept": "EEE · Final Year",
+    "is_faculty": false
+  },
+  {
+    "id": "tm6",
+    "initials": "AP",
+    "role": "Design Lead",
+    "name": "Arjun Patel",
+    "dept": "Fashion Tech · Third Year",
+    "is_faculty": false
+  },
+  {
+    "id": "tm7",
+    "initials": "SI",
+    "role": "Volunteer Coordinator",
+    "name": "Sneha Iyer",
+    "dept": "Biomedical · Second Year",
+    "is_faculty": false
+  }
+]
