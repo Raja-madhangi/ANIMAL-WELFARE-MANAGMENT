@@ -1,15 +1,12 @@
 import dns from "node:dns";
 dns.setServers(["8.8.8.8", "8.8.4.4"]);
 import "dotenv/config";
-import "dotenv/config";
 console.log("DB NAME FROM ENV:", process.env.MONGODB_DB_NAME);
-import express from "express";
 import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
-import nodemailer from "nodemailer";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { MongoClient, type Db } from "mongodb";
 
@@ -419,6 +416,39 @@ function cleanStr(v: unknown, max: number): string {
   return String(v ?? "").trim().slice(0, max);
 }
 
+const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+
+// --- EMAIL SENDER (Brevo HTTP API — works on Render free plan, no SMTP ports needed) ---
+async function sendMail(to: string, subject: string, text: string): Promise<boolean> {
+  const brevoKey = (process.env.BREVO_API_KEY || "").trim();
+  const from = (process.env.MAIL_FROM || "").trim();
+  if (!brevoKey || !from) {
+    console.error("[MAIL] BREVO_API_KEY or MAIL_FROM is not set on the server.");
+    return false;
+  }
+  try {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": brevoKey, "Content-Type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: "AWC PSG Tech", email: from },
+        to: [{ email: to }],
+        subject,
+        textContent: text,
+      }),
+    });
+    if (!r.ok) {
+      console.error("[MAIL] Brevo failed:", r.status, await r.text());
+      return false;
+    }
+    console.log("[MAIL] sent to", to);
+    return true;
+  } catch (e: any) {
+    console.error("[MAIL] Brevo error:", e?.message || e);
+    return false;
+  }
+}
+
 // --- DEFAULT SEED DATA ---
 const defaultStats = [
   { value: 1018, suffix: "+", label: "Animals fed weekly" },
@@ -555,7 +585,7 @@ const defaultTestimonials = [
     quote:
       "Being part of AWC taught me what it means to show up — quietly, consistently, at 6 a.m. for someone who can’t thank you.",
     name: "Rahul M.",
-    role: "Core Volunteer, Batch of 2024",
+    role: "Core , Batch of 2024",
   },
   {
     id: "t3",
@@ -1068,11 +1098,127 @@ app.post("/api/auth/register", async (req, res) => {
   });
 });
 
-app.post("/api/auth/reset-password", async (_req, res) => {
-  res.status(400).json({
-    detail:
-      "Self-service reset links require SMTP configuration. Please contact an AWC Admin coordinator to reset your account password.",
+// --- PASSWORD RESET (email link via Brevo) ---
+app.post("/api/auth/reset-password", async (req, res) => {
+  const email = cleanStr(req.body?.email, 180).toLowerCase();
+  const generic = {
+    success: true,
+    message: "If this email is registered, a password reset link has been sent. Please check your inbox and spam folder.",
+  };
+
+  if (!email || !email.includes("@")) {
+    res.status(400).json({ detail: "Please enter a valid email address." });
+    return;
+  }
+
+  const users = await readTable<UserRecord[]>("users", []);
+  const found = users.find((u) => u.email.toLowerCase() === email);
+  if (!found) {
+    // Same response either way so nobody can check which emails are registered
+    res.json(generic);
+    return;
+  }
+
+  const token = crypto.randomBytes(32).toString("hex");
+  await insertRecord("password_resets", {
+    id: `rst_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+    uid: found.id,
+    tokenHash: sha256(token),
+    expires_at: Date.now() + 30 * 60 * 1000,
   });
+
+  const base = (process.env.APP_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
+  const link = `${base}/reset-password?token=${token}`;
+
+  const sent = await sendMail(
+    found.email,
+    "Reset your AWC password",
+    `Hi ${found.name},\n\nClick this link to set a new password (valid for 30 minutes):\n${link}\n\nIf you did not request this, you can ignore this email.\n\nAnimal Welfare Club · PSG Tech`
+  );
+  if (!sent) {
+    console.error("[AWC] Password reset email could not be sent to", found.email);
+  }
+
+  res.json(generic);
+});
+
+app.get("/reset-password", (req, res) => {
+  const token = String(req.query.token || "").replace(/[^a-fA-F0-9]/g, "");
+  res.type("html").send(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reset Password · AWC PSG Tech</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:380px;margin:60px auto;padding:0 16px;color:#1f2937}
+  input{width:100%;padding:10px;margin:8px 0;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:8px}
+  button{padding:10px 18px;border:0;border-radius:8px;background:#16a34a;color:#fff;font-size:15px;cursor:pointer}
+  #msg{margin-top:14px}
+</style>
+</head>
+<body>
+<h2>Set a new password</h2>
+<input id="pw" type="password" placeholder="New password (min 6 characters)">
+<button id="btn">Reset Password</button>
+<p id="msg"></p>
+<script>
+document.getElementById("btn").onclick = async function () {
+  var m = document.getElementById("msg");
+  m.textContent = "Please wait...";
+  try {
+    var r = await fetch("/api/auth/reset-password/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "${token}", password: document.getElementById("pw").value })
+    });
+    var d = await r.json().catch(function () { return {}; });
+    if (r.ok) {
+      m.textContent = "Password updated! Redirecting to login...";
+      setTimeout(function () { location.href = "/"; }, 1500);
+    } else {
+      m.textContent = d.detail || "Something went wrong.";
+    }
+  } catch (e) {
+    m.textContent = "Network error. Please try again.";
+  }
+};
+</script>
+</body>
+</html>`);
+});
+
+app.post("/api/auth/reset-password/confirm", async (req, res) => {
+  const token = String(req.body?.token || "");
+  const password = String(req.body?.password || "");
+
+  if (password.length < 6) {
+    res.status(400).json({ detail: "Password must be at least 6 characters long." });
+    return;
+  }
+  if (!token) {
+    res.status(400).json({ detail: "This reset link is invalid. Please request a new one." });
+    return;
+  }
+
+  const resets = await readTable<any[]>("password_resets", []);
+  const rec = resets.find((r) => r.tokenHash === sha256(token));
+  if (!rec || Date.now() > rec.expires_at) {
+    res.status(400).json({ detail: "This reset link is invalid or has expired. Please request a new one." });
+    return;
+  }
+
+  const updated = await updateRecord<any>("users", "id", rec.uid, {
+    passwordHash: hashPassword(password),
+    updated_at: new Date().toISOString(),
+  });
+  await deleteRecord("password_resets", "id", rec.id);
+
+  if (!updated) {
+    res.status(404).json({ detail: "User not found." });
+    return;
+  }
+  res.json({ success: true });
 });
 
 app.get("/api/auth/me", async (req, res) => {
@@ -1380,27 +1526,8 @@ async function createStudentEmailNotice(params: {
 
   await insertRecord("emails", notice);
 
-  const host = process.env.SMTP_HOST;
-  const port = process.env.SMTP_PORT;
-  const smtpUser = process.env.SMTP_USER;
-  const smtpPass = process.env.SMTP_PASS;
-  if (host && port && smtpUser && smtpPass && notice.to.includes("@")) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host,
-        port: Number(port),
-        secure: Number(port) === 465,
-        auth: { user: smtpUser, pass: smtpPass },
-      });
-      await transporter.sendMail({
-        from: `"AWC PSG Tech" <${smtpUser}>`,
-        to: notice.to,
-        subject: notice.subject,
-        text: notice.body,
-      });
-    } catch (mailErr) {
-      console.warn("[AWC SMTP] Notice recorded in MongoDB/Inbox; SMTP send skipped:", mailErr);
-    }
+  if (notice.to.includes("@")) {
+    await sendMail(notice.to, notice.subject, notice.body);
   }
   broadcastSync("emails");
 }
