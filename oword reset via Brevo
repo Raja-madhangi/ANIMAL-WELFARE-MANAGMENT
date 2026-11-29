@@ -1,0 +1,24 @@
+warning: in the working copy of 'Awc-Frontend-main/.env.example', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/Awc-Frontend-main/.env.example b/Awc-Frontend-main/.env.example[m
+[1mindex 38bd522..5903eea 100644[m
+[1m--- a/Awc-Frontend-main/.env.example[m
+[1m+++ b/Awc-Frontend-main/.env.example[m
+[36m@@ -1,8 +1,7 @@[m
+ # GEMINI_API_KEY: Required for Gemini AI API calls.[m
+ # AI Studio automatically injects this at runtime from user secrets.[m
+ # Users configure this via the Secrets panel in the AI Studio UI.[m
+[31m-GEMINI_API_KEY="MY_GEMINI_API_KEY"[m
+[31m-[m
+[32m+[m[32mGEMINI_API_KEY="your_actual_gemini_api_key"[m
+ # APP_URL: The URL where this applet is hosted.[m
+ # AI Studio automatically injects this at runtime with the Cloud Run service URL.[m
+ # Used for self-referential links, OAuth callbacks, and API endpoints.[m
+[36m@@ -13,7 +12,7 @@[m [mAPP_URL="MY_APP_URL"[m
+ VITE_GOOGLE_MAPS_API_KEY="MY_GOOGLE_MAPS_API_KEY"[m
+ [m
+ # MONGODB_URI: MongoDB connection string (MongoDB Compass local e.g. mongodb://127.0.0.1:27017/awc_psgtech or MongoDB Atlas URI).[m
+[31m-MONGODB_URI=MONGODB_URI="mongodb+srv://rajamadhangi3092005_db_user:madhangi123@cluster0.gfgpbux.mongodb.net/awc_database?retryWrites=true&w=majority"[m
+[32m+[m[32mMONGODB_URI="mongodb+srv://rajamadhangi3092005_db_user:madhangi123@cluster0.gfgpbux.mongodb.net/awc_database?retryWrites=true&w=majority"[m
+ [m
+ # MONGODB_DB_NAME: Optional database name override visible in MongoDB Compass (defaults to awc_psgtech).[m
+ MONGODB_DB_NAME=[m
