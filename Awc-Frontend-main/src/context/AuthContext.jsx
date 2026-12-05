@@ -123,9 +123,20 @@ export const AuthProvider = ({ children }) => {
   };
 
   const resetPassword = async (email) => {
-    await apiFetch('/auth/reset-password', {
+    return apiFetch('/auth/reset-password', {
       method: 'POST',
       body: JSON.stringify({ email: String(email || '').trim().toLowerCase() }),
+    });
+  };
+
+  const confirmResetPassword = async (email, code, newPassword) => {
+    return apiFetch('/auth/reset-password/confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: String(email || '').trim().toLowerCase(),
+        code: String(code || '').trim(),
+        new_password: String(newPassword || ''),
+      }),
     });
   };
 
@@ -201,6 +212,7 @@ export const AuthProvider = ({ children }) => {
         registerStudent,
         refreshAuthUser,
         resetPassword,
+        confirmResetPassword,
         updateStudentProfile,
         changeAdminPassword,
         changeAdminEmail,

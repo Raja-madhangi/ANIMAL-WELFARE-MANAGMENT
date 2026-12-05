@@ -86,3 +86,47 @@ export const announcements = [
   { id: 'a1', title: 'Welcome new volunteers, Batch 2026!', date: '2026-07-15', body: 'Orientation on July 22 at 5pm at the AWC office.' },
   { id: 'a2', title: 'Adoption drive success', date: '2026-07-10', body: '12 dogs and 4 cats found forever homes last weekend.' },
 ];
+
+export const awareness = [
+  {
+    id: 'aw1',
+    title: 'Emergency Pet & Stray First Aid Basics',
+    category: 'First Aid',
+    video_url: 'https://www.youtube.com/watch?v=Yxtbvo2rFEA',
+    thumbnail: '/assets/images/rescue_vet.png',
+    duration: '5 min',
+    description: 'Essential first-aid steps every student rescuer should know before transporting an injured animal to a veterinary clinic.',
+    created_at: '2026-07-20T09:00:00.000Z',
+  },
+  {
+    id: 'aw2',
+    title: 'Street Dog Behaviour & Rabies Awareness',
+    category: 'Rabies Awareness',
+    video_url: 'https://www.youtube.com/watch?v=Fmn89Uorkms',
+    thumbnail: '/assets/images/feed_campus.png',
+    duration: '4 min',
+    description: 'Understanding canine body language on campus and how community vaccination keeps both students and dogs safe.',
+    created_at: '2026-07-18T09:00:00.000Z',
+  },
+  {
+    id: 'aw3',
+    title: 'Dog Bite Immediate First Aid & Prevention',
+    category: 'First Aid',
+    video_url: 'https://www.youtube.com/watch?v=lYQP0oX8zaU',
+    thumbnail: '/assets/images/about_shelter_dogs_1784629418108.jpg',
+    duration: '3 min',
+    description: 'Medical guidance on immediate 15-minute wound washing and timely post-exposure anti-rabies vaccination protocols.',
+    created_at: '2026-07-15T09:00:00.000Z',
+  },
+  {
+    id: 'aw4',
+    title: 'Community Stray Coexistence & ABC Drives',
+    category: 'Campus Care',
+    video_url: 'https://www.youtube.com/watch?v=_OJvemb9bdw',
+    thumbnail: '/assets/images/adoption_care.png',
+    duration: '6 min',
+    description: 'Why humane Animal Birth Control (ABC), morning feeding zones, and compassionate coexistence create calmer campuses.',
+    created_at: '2026-07-10T09:00:00.000Z',
+  },
+];
+

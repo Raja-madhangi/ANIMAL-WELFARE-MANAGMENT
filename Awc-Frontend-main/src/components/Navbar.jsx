@@ -3,13 +3,14 @@ import { NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowUpRight, Menu, X, User, LogOut, LayoutDashboard } from 'lucide-react';
 import { LOGO } from '../mock';
 import { useAuth } from '../context/AuthContext';
-import { subscribeMyEmails } from '../lib/awcFirestore';
+import { subscribeMyEmails, subscribeCmsCollection } from '../lib/awcFirestore';
 import { useToast } from '../hooks/use-toast';
 
 const links = [
   { to: '/', label: 'Home' },
   { to: '/about', label: 'About' },
   { to: '/activities', label: 'Activities' },
+  { to: '/awareness', label: 'Awareness' },
   { to: '/events', label: 'Events' },
   { to: '/queries', label: 'Queries' },
   { to: '/gallery', label: 'Gallery' },
@@ -26,6 +27,7 @@ const Navbar = () => {
   const { user, logout } = useAuth();
   const { toast } = useToast();
   const [unreadCount, setUnreadCount] = useState(0);
+  const [hasNewAwareness, setHasNewAwareness] = useState(false);
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
@@ -91,6 +93,55 @@ const Navbar = () => {
     };
   }, [user?.uid, user?.role, toast]);
 
+  useEffect(() => {
+    const seenAwarenessKey = 'awc_seen_awareness_ids';
+    let prevKnownIds = null;
+    let latestVideos = [];
+
+    const computeAwarenessUnread = (rows) => {
+      if (pathnameRef.current === '/awareness') {
+        setHasNewAwareness(false);
+        return;
+      }
+      try {
+        const stored = localStorage.getItem(seenAwarenessKey);
+        if (!stored) {
+          localStorage.setItem(seenAwarenessKey, JSON.stringify(rows.map((r) => r.id)));
+          setHasNewAwareness(false);
+          return;
+        }
+        const seen = new Set(JSON.parse(stored));
+        setHasNewAwareness(rows.some((r) => r?.id && !seen.has(r.id)));
+      } catch {
+        setHasNewAwareness(false);
+      }
+    };
+
+    const unsub = subscribeCmsCollection('awareness', (rows) => {
+      if (!Array.isArray(rows)) return;
+      latestVideos = rows;
+      if (prevKnownIds !== null && pathnameRef.current !== '/awareness') {
+        const newest = rows.find((r) => r?.id && !prevKnownIds.has(r.id));
+        if (newest) {
+          toast({
+            title: '🎬 New Awareness Video Posted',
+            description: `${newest.title || 'New AWC Session'} — Watch it on the Awareness page.`,
+          });
+        }
+      }
+      prevKnownIds = new Set(rows.map((r) => r.id));
+      computeAwarenessUnread(rows);
+    });
+
+    const onAwarenessSeen = () => computeAwarenessUnread(latestVideos);
+    window.addEventListener('awc-awareness-seen', onAwarenessSeen);
+
+    return () => {
+      unsub();
+      window.removeEventListener('awc-awareness-seen', onAwarenessSeen);
+    };
+  }, [toast]);
+
   const onHome = location.pathname === '/';
 
   const dashPath = user?.role === 'admin' ? '/admin' : '/dashboard';
@@ -120,12 +171,18 @@ const Navbar = () => {
                 to={l.to}
                 end={l.to === '/'}
                 className={({ isActive }) =>
-                  `px-3 py-2 rounded-full text-[13.5px] transition-colors whitespace-nowrap ${
+                  `inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 rounded-full text-[13px] xl:text-[13.5px] transition-colors whitespace-nowrap shrink-0 ${
                     isActive ? 'text-[#1e3a2a] bg-[#1e3a2a]/8' : 'text-[#1e3a2a]/75 hover:text-[#1e3a2a]'
                   }`
                 }
               >
-                {l.label}
+                <span>{l.label}</span>
+                {l.to === '/awareness' && hasNewAwareness && (
+                  <span
+                    aria-label="New awareness video"
+                    className="w-2 h-2 rounded-full bg-[#e89670] animate-pulse shrink-0"
+                  />
+                )}
               </NavLink>
             ))}
           </div>
@@ -169,7 +226,12 @@ const Navbar = () => {
             {links.map((l) => (
               <NavLink key={l.to} to={l.to} end={l.to === '/'}
                 className={({ isActive }) => `py-3.5 border-b border-[#1e3a2a]/12 font-serif-display text-2xl flex items-center justify-between ${isActive ? 'text-[#1e3a2a] font-semibold' : 'text-[#1e3a2a]/75'}`}>
-                <span>{l.label}</span>
+                <span className="inline-flex items-center gap-2">
+                  {l.label}
+                  {l.to === '/awareness' && hasNewAwareness && (
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#e89670] animate-pulse" />
+                  )}
+                </span>
                 <ArrowUpRight size={16} className="opacity-40" />
               </NavLink>
             ))}

@@ -41,6 +41,7 @@ const Footer = () => {
             <ul className="grid grid-cols-2 sm:grid-cols-1 gap-x-4 gap-y-2.5 sm:space-y-2.5 text-[14.5px] sm:text-[15px]">
               <li><Link to="/about" className="hover:text-white opacity-80 hover:opacity-100 transition-opacity">About</Link></li>
               <li><Link to="/activities" className="hover:text-white opacity-80 hover:opacity-100 transition-opacity">Activities</Link></li>
+              <li><Link to="/awareness" className="hover:text-white opacity-80 hover:opacity-100 transition-opacity">Awareness</Link></li>
               <li><Link to="/events" className="hover:text-white opacity-80 hover:opacity-100 transition-opacity">Events</Link></li>
               <li><Link to="/gallery" className="hover:text-white opacity-80 hover:opacity-100 transition-opacity">Gallery</Link></li>
               <li><Link to="/team" className="hover:text-white opacity-80 hover:opacity-100 transition-opacity">The People</Link></li>

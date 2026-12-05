@@ -28,6 +28,8 @@ import {
   Lock,
   Eye,
   EyeOff,
+  Video,
+  Send,
 } from 'lucide-react';
 import { Map as GoogleMap, AdvancedMarker, Pin, InfoWindow } from '@vis.gl/react-google-maps';
 import { LOGO } from '../mock';
@@ -35,6 +37,7 @@ import { useToast } from '../hooks/use-toast';
 import { useMapsConfig } from '../context/MapsContext';
 import { PSG_CAMPUS_CENTER } from '../components/LiveLocationDetector';
 import {
+  apiFetch,
   subscribeAllApplications,
   updateApplicationStatus,
   subscribeStats,
@@ -68,6 +71,7 @@ const tabs = [
   { key: 'team', label: 'Team', icon: <Users size={16} /> },
   { key: 'testimonials', label: 'Testimonials', icon: <MessageSquareQuote size={16} /> },
   { key: 'events', label: 'Events', icon: <Calendar size={16} /> },
+  { key: 'awareness', label: 'Awareness', icon: <Video size={16} /> },
   { key: 'announcements', label: 'Announcements', icon: <Megaphone size={16} /> },
   { key: 'applications', label: 'Applications', icon: <ClipboardList size={16} /> },
   { key: 'account', label: 'Email & Password', icon: <KeyRound size={16} /> },
@@ -271,6 +275,7 @@ const AdminPanel = () => {
         {tab === 'team' && <CollectionEditor coll="team" fields={teamFields} />}
         {tab === 'testimonials' && <CollectionEditor coll="testimonials" fields={testimonialFields} />}
         {tab === 'events' && <CollectionEditor coll="events" fields={eventFields} />}
+        {tab === 'awareness' && <CollectionEditor coll="awareness" fields={awarenessFields} />}
         {tab === 'announcements' && <CollectionEditor coll="announcements" fields={announcementFields} />}
         {tab === 'applications' && <ApplicationsList apps={apps} />}
         {tab === 'account' && <AdminAccountSettings user={user} />}
@@ -319,6 +324,14 @@ const announcementFields = [
   { k: 'title', l: 'Title' },
   { k: 'date', l: 'Date (YYYY-MM-DD)' },
   { k: 'body', l: 'Body', textarea: true },
+];
+const awarenessFields = [
+  { k: 'title', l: 'Video Title', ph: 'Emergency Pet & Stray First Aid Basics' },
+  { k: 'category', l: 'Category', ph: 'First Aid / Rabies Awareness / Campus Care' },
+  { k: 'video_url', l: 'Video URL (YouTube or MP4)', ph: 'https://www.youtube.com/watch?v=... or https://.../video.mp4' },
+  { k: 'thumbnail', l: 'Thumbnail Image (URL or Upload)', ph: '/assets/images/rescue_vet.png or upload image' },
+  { k: 'duration', l: 'Duration', ph: '4 min' },
+  { k: 'description', l: 'Description', ph: 'Brief explanation of what students will learn...', textarea: true },
 ];
 
 const StatsEditor = () => {
@@ -423,8 +436,14 @@ const CollectionEditor = ({ coll, fields }) => {
         await updateCmsItem(coll, editing, payload);
       }
       toast({
-        title: 'Synced to all devices!',
-        description: `Updated ${coll} live across the website.`,
+        title:
+          coll === 'awareness' && editing === 'new'
+            ? 'Awareness video published & students notified!'
+            : 'Synced to all devices!',
+        description:
+          coll === 'awareness' && editing === 'new'
+            ? 'Live on the Awareness page, and student alerts + dashboard inbox notices have been sent.'
+            : `Updated ${coll} live across the website.`,
       });
       cancel();
     } catch (e) {
@@ -454,6 +473,11 @@ const CollectionEditor = ({ coll, fields }) => {
 
   return (
     <div>
+      {coll === 'awareness' && (
+        <div className="mb-4 p-3.5 rounded-2xl bg-[#efe6cf] border border-[#1e3a2a]/15 text-xs text-[#1e3a2a]/80">
+          Publishing a new <strong>Awareness</strong> video adds it to the Awareness page immediately and automatically sends notifications to all registered students.
+        </div>
+      )}
       <div className="flex justify-between items-center mb-4">
         <div className="eyebrow text-[#1e3a2a]/55">{items.length} items</div>
         <button
@@ -501,7 +525,9 @@ const CollectionEditor = ({ coll, fields }) => {
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
         {items.map((it) => (
           <div key={it.id} className="bg-[#efe6cf] rounded-2xl border border-[#1e3a2a]/10 p-5">
-            {it.image && <img src={it.image} alt="" className="w-full h-40 object-cover rounded-lg mb-3" />}
+            {(it.image || it.thumbnail) && (
+              <img src={it.image || it.thumbnail} alt="" className="w-full h-40 object-cover rounded-lg mb-3" />
+            )}
             <div className="font-serif-display text-xl text-[#1e3a2a] truncate">
               {it.title || it.name || it.caption || it.quote?.slice(0, 40)}
             </div>
@@ -646,10 +672,11 @@ const FieldInput = ({ fieldKey, label, value, onChange, textarea, placeholder })
   const { toast } = useToast();
   const fileInputRef = useRef(null);
   const isImageField = fieldKey
-    ? ['image', 'photo_url', 'logo'].includes(fieldKey)
+    ? ['image', 'photo_url', 'logo', 'thumbnail'].includes(fieldKey)
     : label.toLowerCase().includes('image') ||
       label.toLowerCase().includes('photo') ||
-      label.toLowerCase().includes('logo');
+      label.toLowerCase().includes('logo') ||
+      label.toLowerCase().includes('thumbnail');
 
   const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
@@ -1351,6 +1378,51 @@ const AdminAccountSettings = ({ user }) => {
   const [passError, setPassError] = useState('');
   const [passSuccess, setPassSuccess] = useState('');
 
+  // Real SMTP Email Delivery status & test state
+  const [smtpStatus, setSmtpStatus] = useState(null);
+  const [testRecipient, setTestRecipient] = useState(user?.email || '');
+  const [testBusy, setTestBusy] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/admin/email-status')
+      .then((res) => {
+        if (active) setSmtpStatus(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSendTestEmail = async (e) => {
+    e.preventDefault();
+    setTestResult(null);
+    setTestBusy(true);
+    try {
+      const res = await apiFetch('/admin/email-test', {
+        method: 'POST',
+        body: JSON.stringify({ to_email: testRecipient }),
+      });
+      setTestResult({
+        ok: true,
+        message: `Real test email delivered to ${res.to}! Check the inbox (and Spam/Promotions folder).`,
+      });
+      toast({
+        title: 'Test Email Delivered!',
+        description: `Sent to ${res.to}`,
+      });
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err?.message || 'Could not deliver test email.',
+      });
+    } finally {
+      setTestBusy(false);
+    }
+  };
+
   const handleEmailSubmit = async (e) => {
     e.preventDefault();
     setEmailError('');
@@ -1569,6 +1641,95 @@ const AdminAccountSettings = ({ user }) => {
           <Save size={14} /> {passBusy ? 'Updating…' : 'Save New Password'}
         </button>
       </form>
+
+      {/* Real Student Email Delivery (SMTP) */}
+      <div className="md:col-span-2 bg-[#efe6cf] rounded-2xl border border-[#1e3a2a]/15 p-6 space-y-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-[#1e3a2a] text-[#efe6cf] flex items-center justify-center shrink-0">
+              <Send size={17} />
+            </div>
+            <div>
+              <h2 className="font-serif-display text-xl text-[#1e3a2a]">Real Student Email Delivery (SMTP)</h2>
+              <p className="text-xs text-[#1e3a2a]/65">
+                Automatically emails students on Sign Up, Event Registration, Applications, Rescues, Queries, Awareness Videos & Password Resets.
+              </p>
+            </div>
+          </div>
+          {smtpStatus && (
+            <span
+              className={`px-3 py-1 rounded-full text-[11px] font-semibold ${
+                smtpStatus.configured
+                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                  : 'bg-amber-100 text-amber-900 border border-amber-300'
+              }`}
+            >
+              {smtpStatus.configured
+                ? `Active · ${smtpStatus.senderEmail}`
+                : 'Setup Needed · Inbox Only'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid md:grid-cols-2 gap-4">
+          <div className="bg-white/75 rounded-xl border border-[#1e3a2a]/10 p-4 text-xs text-[#1e3a2a]/85 space-y-2">
+            <div className="font-semibold text-[#1e3a2a]">How to enable real Gmail delivery (2 Secrets):</div>
+            <ol className="list-decimal pl-4 space-y-1.5 leading-relaxed">
+              <li>
+                Enable 2-Step Verification on your Gmail account and create a 16-character{' '}
+                <strong>Google App Password</strong> (<span className="font-mono">myaccount.google.com/apppasswords</span>).
+              </li>
+              <li>
+                Open <strong>Settings → Secrets</strong> in AI Studio and add:
+                <div className="mt-1 font-mono text-[11px] bg-[#1e3a2a]/5 p-2 rounded-lg space-y-0.5">
+                  <div>SMTP_USER = yourclub@gmail.com</div>
+                  <div>SMTP_PASS = your-16-char-app-password</div>
+                </div>
+              </li>
+              <li>
+                Defaults automatically to Gmail (<span className="font-mono">smtp.gmail.com:465</span>). For college/custom SMTP, also add <span className="font-mono">SMTP_HOST</span> and <span className="font-mono">SMTP_PORT</span>.
+              </li>
+            </ol>
+          </div>
+
+          <form onSubmit={handleSendTestEmail} className="bg-white/75 rounded-xl border border-[#1e3a2a]/10 p-4 space-y-3 flex flex-col justify-between">
+            <div className="space-y-2">
+              <div className="font-semibold text-xs text-[#1e3a2a]">Verify Real Email Delivery</div>
+              <p className="text-[11px] text-[#1e3a2a]/65">
+                Send a live test email to confirm your SMTP credentials deliver directly to student inboxes.
+              </p>
+              <input
+                required
+                type="email"
+                placeholder="recipient@gmail.com"
+                value={testRecipient}
+                onChange={(e) => setTestRecipient(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl bg-white border border-[#1e3a2a]/20 text-sm text-[#1e3a2a] focus:outline-none focus:ring-1 focus:ring-[#1e3a2a]"
+              />
+            </div>
+
+            {testResult && (
+              <div
+                className={`p-3 rounded-xl text-xs border ${
+                  testResult.ok
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-red-100/80 border-red-300 text-red-800'
+                }`}
+              >
+                {testResult.message}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={testBusy}
+              className="w-full inline-flex items-center justify-center gap-2 bg-[#1e3a2a] hover:bg-[#284d3a] disabled:opacity-60 text-[#efe6cf] px-4 py-2.5 rounded-full text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Send size={13} /> {testBusy ? 'Sending Test Email…' : 'Send Test Email'}
+            </button>
+          </form>
+        </div>
+      </div>
     </div>
   );
 };

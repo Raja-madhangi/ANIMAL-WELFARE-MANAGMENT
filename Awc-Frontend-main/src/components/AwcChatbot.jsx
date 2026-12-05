@@ -8,13 +8,17 @@ import {
   Loader2,
   AlertCircle,
   PawPrint,
+  Mic,
+  Square,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { API } from '../context/AuthContext';
 import { useRescue } from '../context/RescueContext';
 
 const STARTER_PROMPTS = [
   'How do I report an injured animal?',
-  'Upcoming AWC events & drives',
+  'Show me Awareness videos & guides',
   'Campus feeding spots & timings',
   'First aid while waiting for rescue',
 ];
@@ -59,6 +63,36 @@ function FormattedMessage({ text }) {
   );
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read audio recording.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function pickSupportedAudioMime() {
+  if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) {
+    return 'audio/webm';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return '';
+}
+
 const AwcChatbot = () => {
   const { openRescueModal, isRescueModalOpen } = useRescue();
 
@@ -67,37 +101,95 @@ const AwcChatbot = () => {
     {
       id: 'welcome',
       role: 'model',
-      text: 'Vanakkam! I am the AWC Assistant for PSG Tech. Ask me about campus rescue steps, first aid, feeding routes, upcoming events, or volunteering.',
+      text: 'Vanakkam! I am the AWC Assistant for PSG Tech. Type or tap the mic to ask about campus rescue steps, first aid, Awareness videos, feeding routes, or volunteering.',
     },
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [voiceState, setVoiceState] = useState('idle'); // 'idle' | 'listening' | 'transcribing'
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [liveTranscript, setLiveTranscript] = useState('');
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(false);
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const cancelVoiceRef = useRef(false);
+  const speechRecRef = useRef(null);
+  const liveTranscriptRef = useRef('');
+  const preferServerVoiceRef = useRef(false);
 
   useEffect(() => {
     if (isOpen) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, isOpen, sending]);
+  }, [messages, isOpen, sending, voiceState]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && voiceState === 'idle') {
       const timer = setTimeout(() => inputRef.current?.focus(), 120);
       return () => clearTimeout(timer);
     }
-  }, [isOpen]);
+  }, [isOpen, voiceState]);
+
+  const cleanupVoiceResources = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // Ignore
+      }
+      speechRecRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+  };
 
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      cleanupVoiceResources();
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
     };
   }, []);
 
   if (isRescueModalOpen) return null;
+
+  const speakReplyText = (rawText) => {
+    if (
+      !voiceReplyEnabled ||
+      typeof window === 'undefined' ||
+      !window.speechSynthesis ||
+      !rawText
+    ) {
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const plain = String(rawText).replace(/\*\*/g, '').replace(/[•*]/g, '');
+      const utterance = new SpeechSynthesisUtterance(plain);
+      utterance.lang = 'en-IN';
+      utterance.rate = 1.02;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // SpeechSynthesis unsupported
+    }
+  };
 
   const sendMessage = async (overrideText) => {
     const trimmed = (typeof overrideText === 'string' ? overrideText : input).trim();
@@ -124,6 +216,8 @@ const AwcChatbot = () => {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+
+    let finalReplyText = '';
 
     try {
       const res = await fetch(`${API}/chat`, {
@@ -180,6 +274,7 @@ const AwcChatbot = () => {
             }
             if (payload.text) {
               accumulated += payload.text;
+              finalReplyText = accumulated;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId ? { ...m, text: accumulated } : m
@@ -196,11 +291,16 @@ const AwcChatbot = () => {
         const data = await res.json();
         const replyText = data?.text || data?.reply || '';
         if (!replyText) throw new Error('No response received.');
+        finalReplyText = replyText;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId ? { ...m, text: replyText } : m
           )
         );
+      }
+
+      if (finalReplyText) {
+        speakReplyText(finalReplyText);
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
@@ -213,15 +313,254 @@ const AwcChatbot = () => {
     }
   };
 
+  const startMediaRecorderVoice = async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setVoiceState('idle');
+      setErrorMsg('Voice recording is not supported in this browser. Please type your message.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType = pickSupportedAudioMime();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      setRecordingSeconds(0);
+      setLiveTranscript('');
+      liveTranscriptRef.current = '';
+      setVoiceState('listening');
+
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((sec) => {
+          if (sec + 1 >= 25) {
+            stopVoiceInput();
+            return 25;
+          }
+          return sec + 1;
+        });
+      }, 1000);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const wasCancelled = cancelVoiceRef.current;
+        const chunks = audioChunksRef.current;
+        const rawMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+        const recMime =
+          rawMime === 'video/webm' || rawMime === 'audio/x-webm' || !rawMime
+            ? 'audio/webm'
+            : rawMime;
+        cleanupVoiceResources();
+
+        if (wasCancelled || chunks.length === 0) {
+          setVoiceState('idle');
+          return;
+        }
+
+        const audioBlob = new Blob(chunks, { type: recMime });
+        if (audioBlob.size < 400) {
+          setVoiceState('idle');
+          setErrorMsg('Recording was too short. Tap the mic, speak your question, then tap Done.');
+          return;
+        }
+
+        setVoiceState('transcribing');
+        try {
+          const audioBase64 = await blobToBase64(audioBlob);
+          const res = await fetch(`${API}/chat/transcribe`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              audioBase64,
+              mimeType: recMime,
+            }),
+          });
+
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data?.detail || 'Could not recognize speech.');
+          }
+
+          const transcript = String(data?.text || '').trim();
+          setVoiceState('idle');
+          if (!transcript) {
+            setErrorMsg('No clear speech detected. Please speak closer to your mic.');
+            return;
+          }
+          sendMessage(transcript);
+        } catch (err) {
+          setVoiceState('idle');
+          setErrorMsg(err?.message || 'Voice recognition failed. Please try again.');
+        }
+      };
+
+      recorder.start(250);
+    } catch (err) {
+      cleanupVoiceResources();
+      setVoiceState('idle');
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setErrorMsg('Microphone permission was denied. Please allow mic access in your browser.');
+        return;
+      }
+      setErrorMsg('Could not access microphone. Please check browser mic permissions.');
+    }
+  };
+
+  const startVoiceInput = async () => {
+    if (sending || voiceState !== 'idle') return;
+    setErrorMsg('');
+    cancelVoiceRef.current = false;
+    setLiveTranscript('');
+    liveTranscriptRef.current = '';
+
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+
+    const SpeechRec =
+      typeof window !== 'undefined' &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (SpeechRec && !preferServerVoiceRef.current) {
+      try {
+        const rec = new SpeechRec();
+        rec.lang = 'en-IN';
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        speechRecRef.current = rec;
+        setVoiceState('listening');
+        setRecordingSeconds(0);
+
+        recordTimerRef.current = window.setInterval(() => {
+          setRecordingSeconds((sec) => {
+            if (sec + 1 >= 25) {
+              stopVoiceInput();
+              return 25;
+            }
+            return sec + 1;
+          });
+        }, 1000);
+
+        let fallbackStarted = false;
+
+        rec.onresult = (event) => {
+          let fullText = '';
+          for (let i = 0; i < event.results.length; i++) {
+            fullText += event.results[i][0]?.transcript || '';
+          }
+          const clean = fullText.trim();
+          liveTranscriptRef.current = clean;
+          setLiveTranscript(clean);
+        };
+
+        rec.onerror = (ev) => {
+          const code = ev?.error || '';
+          if (
+            code === 'network' ||
+            code === 'service-not-allowed' ||
+            code === 'language-not-supported'
+          ) {
+            fallbackStarted = true;
+            preferServerVoiceRef.current = true;
+            cleanupVoiceResources();
+            startMediaRecorderVoice();
+            return;
+          }
+          cleanupVoiceResources();
+          setVoiceState('idle');
+          if (code === 'not-allowed') {
+            setErrorMsg('Microphone permission was denied. Please allow mic access in your browser.');
+          } else if (code === 'no-speech') {
+            setErrorMsg('No speech detected. Tap the mic and speak clearly.');
+          } else {
+            setErrorMsg('Voice recognition stopped. Please try again or type your message.');
+          }
+        };
+
+        rec.onend = () => {
+          if (fallbackStarted) return;
+          const captured = liveTranscriptRef.current.trim();
+          const wasCancelled = cancelVoiceRef.current;
+          cleanupVoiceResources();
+          setVoiceState('idle');
+          setLiveTranscript('');
+          liveTranscriptRef.current = '';
+          if (!wasCancelled && captured) {
+            sendMessage(captured);
+          }
+        };
+
+        rec.start();
+        return;
+      } catch {
+        cleanupVoiceResources();
+      }
+    }
+
+    await startMediaRecorderVoice();
+  };
+
+  const stopVoiceInput = () => {
+    cancelVoiceRef.current = false;
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        cleanupVoiceResources();
+        setVoiceState('idle');
+      }
+      return;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const cancelVoiceInput = () => {
+    cancelVoiceRef.current = true;
+    setLiveTranscript('');
+    liveTranscriptRef.current = '';
+    if (speechRecRef.current) {
+      cleanupVoiceResources();
+      setVoiceState('idle');
+      return;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupVoiceResources();
+      setVoiceState('idle');
+    }
+  };
+
   const handleReset = () => {
     abortControllerRef.current?.abort();
+    cancelVoiceInput();
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
     setSending(false);
     setErrorMsg('');
     setMessages([
       {
         id: 'welcome',
         role: 'model',
-        text: 'Vanakkam! I am the AWC Assistant for PSG Tech. Ask me about campus rescue steps, first aid, feeding routes, upcoming events, or volunteering.',
+        text: 'Vanakkam! I am the AWC Assistant for PSG Tech. Type or tap the mic to ask about campus rescue steps, first aid, Awareness videos, feeding routes, or volunteering.',
       },
     ]);
   };
@@ -255,7 +594,7 @@ const AwcChatbot = () => {
         <div
           role="dialog"
           aria-label="AWC Assistant"
-          className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-6 sm:right-6 sm:w-[390px] z-40 flex flex-col bg-[#efe6cf] text-[#1e3a2a] rounded-2xl border border-[#1e3a2a]/20 shadow-2xl overflow-hidden max-h-[80dvh] sm:h-[540px]"
+          className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:bottom-6 sm:right-6 sm:w-[395px] z-40 flex flex-col bg-[#efe6cf] text-[#1e3a2a] rounded-2xl border border-[#1e3a2a]/20 shadow-2xl overflow-hidden max-h-[80dvh] sm:h-[550px]"
         >
           {/* Header */}
           <div className="px-4 py-3 bg-[#1e3a2a] text-[#efe6cf] flex items-center justify-between gap-2 shrink-0">
@@ -268,7 +607,7 @@ const AwcChatbot = () => {
                   AWC Assistant
                 </h2>
                 <p className="text-[11px] text-[#efe6cf]/75 truncate">
-                  Rescue, events &amp; campus care
+                  Voice &amp; text help · Rescue &amp; care
                 </p>
               </div>
             </div>
@@ -284,6 +623,25 @@ const AwcChatbot = () => {
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#e89670] hover:bg-[#d8825c] text-[#1e3a2a] text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ShieldAlert size={12} /> Rescue
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceReplyEnabled;
+                  setVoiceReplyEnabled(next);
+                  if (!next && typeof window !== 'undefined' && window.speechSynthesis) {
+                    window.speechSynthesis.cancel();
+                  }
+                }}
+                title={voiceReplyEnabled ? 'Mute voice replies' : 'Read AI replies aloud'}
+                aria-label={voiceReplyEnabled ? 'Mute voice replies' : 'Read AI replies aloud'}
+                className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  voiceReplyEnabled
+                    ? 'bg-[#e89670]/25 text-[#e89670]'
+                    : 'hover:bg-white/10 text-[#efe6cf]/80'
+                }`}
+              >
+                {voiceReplyEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
               </button>
               <button
                 type="button"
@@ -337,7 +695,7 @@ const AwcChatbot = () => {
             })}
 
             {/* Starter Prompts shown until user sends first query */}
-            {messages.length === 1 && !sending && (
+            {messages.length === 1 && !sending && voiceState === 'idle' && (
               <div className="pt-1 space-y-1.5">
                 <div className="text-[11px] font-medium text-[#1e3a2a]/60 px-1">
                   Quick questions
@@ -367,32 +725,83 @@ const AwcChatbot = () => {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Composer */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendMessage();
-            }}
-            className="p-2.5 bg-white border-t border-[#1e3a2a]/15 flex items-end gap-2 shrink-0"
-          >
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Type a message..."
-              className="flex-1 resize-none max-h-24 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#f6efe0] border border-[#1e3a2a]/15 text-[15px] sm:text-[13.5px] text-[#1e3a2a] placeholder-[#1e3a2a]/45 focus:outline-none focus:ring-2 focus:ring-[#1e3a2a]/30"
-            />
-            <button
-              type="submit"
-              disabled={!input.trim() || sending}
-              aria-label="Send message"
-              className="w-11 h-11 rounded-xl bg-[#1e3a2a] hover:bg-[#284d3a] disabled:opacity-45 text-[#efe6cf] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+          {/* Composer / Voice Recorder */}
+          {voiceState === 'listening' ? (
+            <div className="p-2.5 bg-white border-t border-[#1e3a2a]/15 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0 px-2 flex-1">
+                <span className="relative flex h-3 w-3 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-red-600"></span>
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-[#1e3a2a] truncate">
+                    {liveTranscript || 'Listening… Speak now'}
+                  </div>
+                  <div className="text-[11px] text-[#1e3a2a]/60 font-mono">
+                    0:{String(recordingSeconds).padStart(2, '0')} / 0:25
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={cancelVoiceInput}
+                  className="px-3 h-10 rounded-xl border border-[#1e3a2a]/20 text-[#1e3a2a] text-xs font-medium hover:bg-[#f6efe0] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={stopVoiceInput}
+                  className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#1e3a2a] hover:bg-[#284d3a] text-[#efe6cf] text-xs font-semibold cursor-pointer"
+                >
+                  <Square size={12} className="fill-current text-[#e89670]" /> Done
+                </button>
+              </div>
+            </div>
+          ) : voiceState === 'transcribing' ? (
+            <div className="p-3 bg-white border-t border-[#1e3a2a]/15 flex items-center justify-center gap-2 text-xs font-medium text-[#1e3a2a] shrink-0">
+              <Loader2 size={15} className="animate-spin text-[#e89670]" />
+              <span>Recognizing your voice…</span>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendMessage();
+              }}
+              className="p-2.5 bg-white border-t border-[#1e3a2a]/15 flex items-end gap-1.5 shrink-0"
             >
-              {sending ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
-            </button>
-          </form>
+              <button
+                type="button"
+                onClick={startVoiceInput}
+                disabled={sending}
+                title="Speak using AI Voice Recognition"
+                aria-label="Speak using AI Voice Recognition"
+                className="w-11 h-11 rounded-xl bg-[#f6efe0] hover:bg-[#e8dfc4] disabled:opacity-45 text-[#1e3a2a] border border-[#1e3a2a]/15 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                <Mic size={17} className="text-[#1e3a2a]" />
+              </button>
+              <textarea
+                ref={inputRef}
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Type or tap mic to speak..."
+                className="flex-1 resize-none max-h-24 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#f6efe0] border border-[#1e3a2a]/15 text-[15px] sm:text-[13.5px] text-[#1e3a2a] placeholder-[#1e3a2a]/45 focus:outline-none focus:ring-2 focus:ring-[#1e3a2a]/30"
+              />
+              <button
+                type="submit"
+                disabled={!input.trim() || sending}
+                aria-label="Send message"
+                className="w-11 h-11 rounded-xl bg-[#1e3a2a] hover:bg-[#284d3a] disabled:opacity-45 text-[#efe6cf] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              >
+                {sending ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
+              </button>
+            </form>
+          )}
         </div>
       )}
     </>

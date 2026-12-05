@@ -48,6 +48,7 @@ const Login = () => {
     registerStudent,
     claimAdmin,
     resetPassword,
+    confirmResetPassword,
     adminStatus,
     user,
     loading,
@@ -85,6 +86,11 @@ const Login = () => {
   });
 
   const [resetEmail, setResetEmail] = useState('');
+  const [resetStep, setResetStep] = useState('request'); // 'request' | 'verify'
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetInfo, setResetInfo] = useState('');
 
   useEffect(() => {
     if (!loading && user) {
@@ -171,7 +177,7 @@ const Login = () => {
       const created = await registerStudent(regForm);
       toast({
         title: 'Account Created!',
-        description: 'Your profile is saved securely in MongoDB.',
+        description: `Welcome confirmation sent to ${created.email} & your Student Dashboard.`,
       });
       if (created.role === 'admin') {
         navigate('/admin', { replace: true });
@@ -189,17 +195,52 @@ const Login = () => {
   const handleForgot = async (e) => {
     e.preventDefault();
     setError('');
+    setResetInfo('');
     setBusy(true);
     try {
-      await resetPassword(resetEmail);
+      const res = await resetPassword(resetEmail);
+      const msg =
+        res?.message ||
+        `A 6-digit verification code has been sent to ${resetEmail}. Check your inbox.`;
+      setResetInfo(msg);
+      setResetStep('verify');
       toast({
-        title: 'Reset Request Submitted',
-        description: `Check ${resetEmail} for instructions.`,
+        title: 'Verification Code Sent',
+        description: msg,
       });
-      setMode('login');
-      setLoginForm((prev) => ({ ...prev, email: resetEmail }));
     } catch (err) {
-      setError(err?.message || 'Could not send reset email.');
+      setError(err?.message || 'Could not send verification code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmReset = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!/^\d{6}$/.test(resetCode.trim())) {
+      setError('Please enter the 6-digit code sent to your email.');
+      return;
+    }
+    if (resetNewPassword.length < 6) {
+      setError('New password must be at least 6 characters long.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await confirmResetPassword(resetEmail, resetCode, resetNewPassword);
+      toast({
+        title: 'Password Updated!',
+        description: res?.message || 'Sign in with your new password.',
+      });
+      setLoginForm((prev) => ({ ...prev, email: resetEmail, password: '' }));
+      setResetCode('');
+      setResetNewPassword('');
+      setResetStep('request');
+      setResetInfo('');
+      setMode('login');
+    } catch (err) {
+      setError(err?.message || 'Could not reset password.');
     } finally {
       setBusy(false);
     }
@@ -293,6 +334,10 @@ const Login = () => {
                         type="button"
                         onClick={() => {
                           setResetEmail(loginForm.email);
+                          setResetStep('request');
+                          setResetCode('');
+                          setResetNewPassword('');
+                          setResetInfo('');
                           setMode('forgot');
                           setError('');
                         }}
@@ -595,35 +640,104 @@ const Login = () => {
               )}
 
               {mode === 'forgot' && (
-                <form onSubmit={handleForgot} className="space-y-4">
-                  <p className="text-xs text-[#1e3a2a]/75">
-                    Enter your registered email address to receive a password reset link.
-                  </p>
-                  <input
-                    required
-                    type="email"
-                    placeholder="you@psgtech.ac.in"
-                    value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#fbf8f0] border border-[#1e3a2a]/20 text-[#1e3a2a] text-sm"
-                  />
-                  <div className="flex gap-2">
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="flex-1 bg-[#1e3a2a] text-[#efe6cf] py-3 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {busy ? 'Sending…' : 'Send Reset Link'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMode('login')}
-                      className="px-4 py-3 rounded-full border border-[#1e3a2a]/25 text-xs font-semibold cursor-pointer"
-                    >
-                      Back
-                    </button>
-                  </div>
-                </form>
+                resetStep === 'request' ? (
+                  <form onSubmit={handleForgot} className="space-y-4">
+                    <p className="text-xs text-[#1e3a2a]/75">
+                      Enter your registered student email address to receive a 6-digit password reset code.
+                    </p>
+                    <input
+                      required
+                      type="email"
+                      placeholder="you@psgtech.ac.in"
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      className="w-full h-11 px-3.5 rounded-xl bg-[#fbf8f0] border border-[#1e3a2a]/20 text-[#1e3a2a] text-sm"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="flex-1 bg-[#1e3a2a] text-[#efe6cf] py-3 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {busy ? 'Sending Code…' : 'Send 6-Digit Code'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('login');
+                          setError('');
+                        }}
+                        className="px-4 py-3 rounded-full border border-[#1e3a2a]/25 text-xs font-semibold cursor-pointer"
+                      >
+                        Back
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleConfirmReset} className="space-y-4">
+                    {resetInfo && (
+                      <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs">
+                        {resetInfo}
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#1e3a2a]/75 mb-1">
+                        6-Digit Verification Code *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="Enter 6-digit code from email"
+                        value={resetCode}
+                        onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#fbf8f0] border border-[#1e3a2a]/20 text-[#1e3a2a] text-sm font-mono tracking-widest"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#1e3a2a]/75 mb-1">
+                        New Password (6+ chars) *
+                      </label>
+                      <div className="relative">
+                        <input
+                          required
+                          minLength={6}
+                          type={showResetPassword ? 'text' : 'password'}
+                          placeholder="Create new password"
+                          value={resetNewPassword}
+                          onChange={(e) => setResetNewPassword(e.target.value)}
+                          className="w-full h-11 pl-3.5 pr-10 rounded-xl bg-[#fbf8f0] border border-[#1e3a2a]/20 text-[#1e3a2a] text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPassword((v) => !v)}
+                          aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[#1e3a2a]/55 hover:text-[#1e3a2a] cursor-pointer"
+                        >
+                          {showResetPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="flex-1 bg-[#1e3a2a] text-[#efe6cf] py-3 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        {busy ? 'Updating…' : 'Verify & Update Password'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setResetStep('request')}
+                        className="px-4 py-3 rounded-full border border-[#1e3a2a]/25 text-xs font-semibold cursor-pointer"
+                      >
+                        Resend
+                      </button>
+                    </div>
+                  </form>
+                )
               )}
         </div>
 

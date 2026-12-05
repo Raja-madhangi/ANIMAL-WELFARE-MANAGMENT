@@ -412,14 +412,16 @@ const Dashboard = () => {
                               : 'bg-[#e8dfc4]/50 border-[#1e3a2a]/10 text-[#1e3a2a] hover:bg-[#e8dfc4]'
                           }`}
                         >
-                          <div className="flex justify-between items-center w-full">
-                            <span className="text-[10px] font-bold tracking-wider text-[#e89670]">OFFICIAL NOTICE</span>
+                          <div className="flex justify-between items-center w-full gap-2">
+                            <span className="text-[10px] font-bold tracking-wider text-[#e89670]">
+                              {e.smtp_delivered ? 'EMAILED + INBOX' : 'OFFICIAL NOTICE'}
+                            </span>
                             <span className="text-[10px] opacity-60">
                               {new Date(e.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' })}
                             </span>
                           </div>
                           <div className="font-serif-display text-sm truncate w-full">{e.subject}</div>
-                          <div className="text-[11px] opacity-75 truncate w-full">From: system@awc.psgtech.ac.in</div>
+                          <div className="text-[11px] opacity-75 truncate w-full">To: {e.to}</div>
                         </button>
                       );
                     })}
@@ -429,7 +431,18 @@ const Dashboard = () => {
                   {activeEmail ? (
                     <div className="bg-white rounded-xl border border-[#1e3a2a]/10 p-4 sm:p-5 shadow-sm">
                       <div className="border-b border-gray-100 pb-3 mb-4 space-y-1 text-xs text-gray-500 break-words">
-                        <div><strong>From:</strong> PSG Tech Animal Welfare Club</div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div><strong>From:</strong> PSG Tech Animal Welfare Club</div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              activeEmail.smtp_delivered
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-[#efe6cf] text-[#1e3a2a]/75'
+                            }`}
+                          >
+                            {activeEmail.smtp_delivered ? 'Delivered to Email & Inbox' : 'Saved in Dashboard Inbox'}
+                          </span>
+                        </div>
                         <div><strong>To:</strong> {activeEmail.to}</div>
                         <div><strong>Subject:</strong> {activeEmail.subject}</div>
                         <div><strong>Timestamp:</strong> {new Date(activeEmail.timestamp).toLocaleString()}</div>

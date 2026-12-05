@@ -1,6 +1,7 @@
 import {
   activities as defaultActivities,
   announcements as defaultAnnouncements,
+  awareness as defaultAwareness,
   events as defaultMockEvents,
   gallery as defaultGallery,
   stats as defaultStats,
@@ -10,6 +11,7 @@ import {
 
 export type CmsCollectionName =
   | 'activities'
+  | 'awareness'
   | 'gallery'
   | 'team'
   | 'testimonials'
@@ -305,6 +307,7 @@ export async function saveStats(items: any[]): Promise<void> {
 // --- CMS COLLECTIONS ---
 function getCmsFallback(coll: CmsCollectionName): any[] {
   if (coll === 'activities') return defaultActivities;
+  if (coll === 'awareness') return defaultAwareness;
   if (coll === 'gallery') return defaultGallery;
   if (coll === 'events') return DEFAULT_EVENTS_SEED;
   if (coll === 'announcements') return defaultAnnouncements;
@@ -348,6 +351,9 @@ export async function createCmsItem(
     body: JSON.stringify(raw),
   });
   notifySubscribers(coll);
+  if (coll === 'awareness') {
+    notifySubscribers('emails');
+  }
   return created.id;
 }
 
