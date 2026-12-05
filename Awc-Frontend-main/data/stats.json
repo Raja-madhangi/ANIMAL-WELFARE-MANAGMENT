@@ -1,0 +1,24 @@
+{
+  "value": [
+    {
+      "value": 1018,
+      "suffix": "+",
+      "label": "Animals fed weekly"
+    },
+    {
+      "value": 304,
+      "suffix": "+",
+      "label": "Rescues completed"
+    },
+    {
+      "value": 83,
+      "suffix": "%",
+      "label": "Rehoming success rate"
+    },
+    {
+      "value": 20,
+      "suffix": "",
+      "label": "Vaccination drives"
+    }
+  ]
+}
