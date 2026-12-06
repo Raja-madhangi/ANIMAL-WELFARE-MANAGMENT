@@ -10,11 +10,13 @@ import {
   Sparkles,
   Users,
   ShieldCheck,
-  Heart
+  Heart,
+  Bell
 } from 'lucide-react';
 import { useToast } from '../hooks/use-toast';
 import { useAuth } from '../context/AuthContext';
-import { subscribeCmsCollection, createEventRegistration } from '../lib/awcFirestore';
+import { subscribeCmsCollection, createEventRegistration, subscribeMyRegistrations } from '../lib/awcFirestore';
+import { getActiveRegisteredEvents, classifyEventSchedule } from '../lib/eventSchedule';
 
 const defaultFallbackEvents = [
   {
@@ -73,9 +75,11 @@ const Events = () => {
   const { user } = useAuth();
 
   const [eventsList, setEventsList] = useState(defaultFallbackEvents);
+  const [myRegistrations, setMyRegistrations] = useState([]);
   const [selectedEventId, setSelectedEventId] = useState('e1');
   const [submitting, setSubmitting] = useState(false);
   const [submittedEvent, setSubmittedEvent] = useState(null);
+  const [submissionDelivery, setSubmissionDelivery] = useState(null);
 
   // Common student info
   const [studentInfo, setStudentInfo] = useState({
@@ -153,7 +157,7 @@ const Events = () => {
     return () => unsub();
   }, [searchParams]);
 
-  // Sync logged in user profile
+  // Sync logged in user profile & their registered events
   useEffect(() => {
     if (user) {
       setStudentInfo(prev => ({
@@ -166,9 +170,28 @@ const Events = () => {
         phone: prev.phone || user.phone || '',
       }));
     }
+    if (!user?.uid || user.role === 'admin') {
+      setMyRegistrations([]);
+      return;
+    }
+    const unsubRegs = subscribeMyRegistrations(user.uid, (rows) => {
+      setMyRegistrations(Array.isArray(rows) ? rows : []);
+      window.dispatchEvent(new Event('awc-events-seen'));
+    });
+    return () => unsubRegs();
   }, [user]);
 
   const activeEvent = eventsList.find(e => e.id === selectedEventId) || eventsList[0] || defaultFallbackEvents[0];
+  const activeRegisteredList = getActiveRegisteredEvents(myRegistrations, eventsList);
+  const happeningAlerts = activeRegisteredList.filter((item) => item.schedule.isHappeningOrSoon);
+  const activeRegistration = myRegistrations.find(
+    (r) =>
+      r &&
+      r.status !== 'cancelled' &&
+      (String(r.event_id) === String(activeEvent.id) ||
+        (r.event_title && activeEvent.title && r.event_title.toLowerCase() === activeEvent.title.toLowerCase()))
+  );
+  const activeEventSchedule = classifyEventSchedule(activeEvent);
 
   const handleSelectEvent = (id) => {
     setSelectedEventId(id);
@@ -271,12 +294,21 @@ const Events = () => {
         return;
       }
 
-      await createEventRegistration(uid, payload);
+      const savedReg = await createEventRegistration(uid, payload);
 
       setSubmittedEvent(activeEvent.title);
+      setSubmissionDelivery({
+        email: payload.email,
+        email_sent: Boolean(savedReg?.email_sent),
+        email_error: savedReg?.email_error || '',
+        smtp_configured: Boolean(savedReg?.smtp_configured),
+        reg_id: savedReg?.id || '',
+      });
       toast({
         title: 'Registration Successful!',
-        description: `You have registered for ${activeEvent.title} with your custom answers!`,
+        description: savedReg?.email_sent
+          ? `Confirmation email sent to ${payload.email} — we'll also email a reminder before ${activeEvent.title}!`
+          : `Registered for ${activeEvent.title}! Saved to your Student Dashboard inbox.`,
       });
     } catch (err) {
       const rawMsg = err?.message || '';
@@ -309,6 +341,44 @@ const Events = () => {
           </p>
         </div>
 
+        {/* Registered Event Live Alert */}
+        {happeningAlerts.length > 0 && (
+          <div className="mb-7 rounded-2xl bg-[#1e3a2a] text-[#efe6cf] p-4 sm:p-5 border border-[#e89670]/45 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#e89670]">
+                <Bell size={14} />
+                <span>Your Registered Event Is Happening / Coming Up</span>
+              </div>
+              <Link to="/dashboard" className="text-xs font-semibold text-[#efe6cf]/80 hover:text-[#e89670] underline">
+                Open Dashboard Inbox →
+              </Link>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              {happeningAlerts.map(({ registration, event, schedule }) => (
+                <button
+                  key={registration.id}
+                  type="button"
+                  onClick={() => handleSelectEvent(event?.id || registration.event_id)}
+                  className="text-left p-3 rounded-xl bg-[#efe6cf]/10 hover:bg-[#efe6cf]/15 border border-[#efe6cf]/15 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[#e89670] text-[#1e3a2a]">
+                      {schedule.label}
+                    </span>
+                    <span className="text-[11px] font-mono opacity-75">Pass {registration.id}</span>
+                  </div>
+                  <div className="font-serif-display text-base text-[#efe6cf] mt-1">
+                    {event?.title || registration.event_title}
+                  </div>
+                  <div className="text-xs text-[#efe6cf]/80 mt-0.5 truncate">
+                    {[event?.date, event?.time, event?.location].filter(Boolean).join(' · ')}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Event Selection Tabs */}
         <div className="mb-7 sm:mb-8">
           <div className="text-xs font-bold uppercase tracking-wider text-[#1e3a2a]/70 mb-3 flex flex-wrap items-center justify-between gap-1">
@@ -318,6 +388,14 @@ const Events = () => {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
             {eventsList.map((ev) => {
               const isSelected = ev.id === activeEvent.id;
+              const isRegistered = myRegistrations.some(
+                (r) =>
+                  r &&
+                  r.status !== 'cancelled' &&
+                  (String(r.event_id) === String(ev.id) ||
+                    (r.event_title && ev.title && r.event_title.toLowerCase() === ev.title.toLowerCase()))
+              );
+              const evSched = classifyEventSchedule(ev);
               return (
                 <button
                   key={ev.id}
@@ -343,7 +421,13 @@ const Events = () => {
                   </div>
                   <div className="mt-2 sm:mt-3 pt-2 border-t border-current/10 text-[10.5px] sm:text-xs flex items-center justify-between gap-1">
                     <span className="font-mono opacity-90 truncate">
-                      {isSelected ? '✓ Selected' : 'Open Form'}
+                      {isRegistered
+                        ? evSched.isHappeningOrSoon
+                          ? `✓ Registered · ${evSched.state === 'today' ? 'Today' : evSched.label}`
+                          : '✓ Registered'
+                        : isSelected
+                          ? '✓ Selected'
+                          : 'Open Form'}
                     </span>
                     <span className="hidden sm:inline text-[11px] opacity-80 truncate max-w-[120px]">
                       {ev.time || 'Routine'}
@@ -411,12 +495,43 @@ const Events = () => {
                   Registration Confirmed!
                 </h3>
                 <p className="text-sm text-[#1e3a2a]/75 max-w-lg mx-auto mt-2 leading-relaxed">
-                  Thank you for registering for <strong>{submittedEvent}</strong> with your customized questionnaire preferences. The AWC student coordinator will review your duty assignment and notify your team.
+                  Thank you for registering for <strong>{submittedEvent}</strong>
+                  {submissionDelivery?.reg_id ? (
+                    <> (Pass ID: <span className="font-mono font-semibold">{submissionDelivery.reg_id}</span>)</>
+                  ) : null}
+                  .
                 </p>
+
+                {submissionDelivery && (
+                  <div
+                    className={`max-w-lg mx-auto mt-4 p-3.5 rounded-2xl border text-xs text-left leading-relaxed ${
+                      submissionDelivery.email_sent
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    {submissionDelivery.email_sent ? (
+                      <>
+                        <strong>✓ Confirmation Emailed to Gmail:</strong> Sent directly to{' '}
+                        <span className="font-mono font-semibold">{submissionDelivery.email}</span> (and saved in your Student Dashboard Inbox). You will also receive a reminder notification when the event starts or if the schedule updates.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Saved to Website Dashboard Inbox:</strong> Your confirmation pass is ready in your Student Dashboard Inbox.{' '}
+                        {submissionDelivery.email_error ||
+                          'Ask an AWC Admin to connect Club Gmail inside Admin Panel → Email & Password so confirmations & reminders also deliver to Gmail.'}
+                      </>
+                    )}
+                  </div>
+                )}
+
                 <div className="mt-8 flex flex-wrap justify-center gap-3">
                   <button
                     type="button"
-                    onClick={() => setSubmittedEvent(null)}
+                    onClick={() => {
+                      setSubmittedEvent(null);
+                      setSubmissionDelivery(null);
+                    }}
                     className="px-6 py-2.5 rounded-full border border-[#1e3a2a]/25 text-[#1e3a2a] text-xs font-semibold hover:bg-white/60 transition-colors cursor-pointer"
                   >
                     Register for another event
@@ -426,6 +541,40 @@ const Events = () => {
                     className="px-6 py-2.5 rounded-full bg-[#1e3a2a] text-[#efe6cf] text-xs font-semibold hover:bg-[#284d3a] transition-colors"
                   >
                     View in My Dashboard →
+                  </Link>
+                </div>
+              </div>
+            ) : activeRegistration ? (
+              <div className="text-center py-8 max-w-xl mx-auto space-y-4">
+                <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto border border-emerald-200">
+                  <CheckCircle2 size={30} />
+                </div>
+                {activeEventSchedule.isHappeningOrSoon && (
+                  <div className="inline-block px-3.5 py-1 rounded-full bg-[#e89670] text-[#1e3a2a] text-xs font-bold uppercase tracking-wider">
+                    {activeEventSchedule.label}
+                  </div>
+                )}
+                <h3 className="font-serif-display text-2xl sm:text-3xl text-[#1e3a2a]">
+                  You&apos;re Registered for This Event!
+                </h3>
+                <p className="text-sm text-[#1e3a2a]/80 leading-relaxed">
+                  Pass ID: <span className="font-mono font-semibold">{activeRegistration.id}</span> · Status:{' '}
+                  <strong className="uppercase">{activeRegistration.status || 'Confirmed'}</strong>
+                </p>
+                <div className="p-4 rounded-2xl bg-[#fbf8f0] border border-[#1e3a2a]/15 text-xs text-left text-[#1e3a2a]/85 space-y-1.5">
+                  <div><strong>Schedule:</strong> {[activeEvent.date, activeEvent.time].filter(Boolean).join(' · ') || 'Announced by Admin'}</div>
+                  {activeEvent.location && <div><strong>Venue:</strong> {activeEvent.location}</div>}
+                  <div><strong>Notification Email:</strong> {activeRegistration.email}</div>
+                  {activeRegistration.reminder_sent_at && (
+                    <div><strong>Latest Reminder Sent:</strong> {new Date(activeRegistration.reminder_sent_at).toLocaleString()}</div>
+                  )}
+                </div>
+                <div className="pt-2 flex flex-wrap justify-center gap-3">
+                  <Link
+                    to="/dashboard"
+                    className="px-6 py-2.5 rounded-full bg-[#1e3a2a] text-[#efe6cf] text-xs font-semibold hover:bg-[#284d3a] transition-colors"
+                  >
+                    View Pass & Inbox in Dashboard →
                   </Link>
                 </div>
               </div>
@@ -508,11 +657,12 @@ const Events = () => {
 
                     <div>
                       <label className="block text-[11px] font-semibold tracking-wider uppercase text-[#1e3a2a]/80 mb-1.5">
-                        OFFICIAL EMAIL ID *
+                        GMAIL / NOTIFICATION EMAIL ID *
                       </label>
                       <input
                         required
                         type="email"
+                        placeholder="yourname@gmail.com"
                         value={studentInfo.email}
                         onChange={handleCommonChange('email')}
                         className="w-full h-11 px-4 rounded-xl bg-[#fbf8f0] border border-[#1e3a2a]/15 text-[#1e3a2a] text-sm focus:outline-none focus:ring-2 focus:ring-[#1e3a2a]/20 shadow-inner"

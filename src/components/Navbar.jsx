@@ -3,13 +3,15 @@ import { NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowUpRight, Menu, X, User, LogOut, LayoutDashboard } from 'lucide-react';
 import { LOGO } from '../mock';
 import { useAuth } from '../context/AuthContext';
-import { subscribeMyEmails, subscribeCmsCollection } from '../lib/awcFirestore';
+import { subscribeMyEmails, subscribeCmsCollection, subscribeMyRegistrations } from '../lib/awcFirestore';
+import { getActiveRegisteredEvents } from '../lib/eventSchedule';
 import { useToast } from '../hooks/use-toast';
 
 const links = [
   { to: '/', label: 'Home' },
   { to: '/about', label: 'About' },
   { to: '/activities', label: 'Activities' },
+  { to: '/adoption', label: 'Adoption' },
   { to: '/awareness', label: 'Awareness' },
   { to: '/events', label: 'Events' },
   { to: '/queries', label: 'Queries' },
@@ -28,6 +30,8 @@ const Navbar = () => {
   const { toast } = useToast();
   const [unreadCount, setUnreadCount] = useState(0);
   const [hasNewAwareness, setHasNewAwareness] = useState(false);
+  const [hasNewAdoption, setHasNewAdoption] = useState(false);
+  const [eventAlertCount, setEventAlertCount] = useState(0);
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
@@ -142,6 +146,155 @@ const Navbar = () => {
     };
   }, [toast]);
 
+  useEffect(() => {
+    const seenAdoptionKey = 'awc_seen_adoption_ids';
+    let prevKnownIds = null;
+    let latestPets = [];
+
+    const computeAdoptionUnread = (rows) => {
+      if (pathnameRef.current === '/adoption') {
+        setHasNewAdoption(false);
+        return;
+      }
+      try {
+        const stored = localStorage.getItem(seenAdoptionKey);
+        if (!stored) {
+          localStorage.setItem(seenAdoptionKey, JSON.stringify(rows.map((r) => r.id)));
+          setHasNewAdoption(false);
+          return;
+        }
+        const seen = new Set(JSON.parse(stored));
+        setHasNewAdoption(rows.some((r) => r?.id && !seen.has(r.id)));
+      } catch {
+        setHasNewAdoption(false);
+      }
+    };
+
+    const unsub = subscribeCmsCollection('adoptions', (rows) => {
+      if (!Array.isArray(rows)) return;
+      latestPets = rows;
+      if (prevKnownIds !== null && pathnameRef.current !== '/adoption') {
+        const newest = rows.find((r) => r?.id && !prevKnownIds.has(r.id));
+        if (newest) {
+          toast({
+            title: '🐾 New Pet Listed for Adoption!',
+            description: `${newest.name || 'Rescued Friend'} (${newest.species || 'Pet'}) — Visit the Adoption page to meet & apply.`,
+          });
+        }
+      }
+      prevKnownIds = new Set(rows.map((r) => r.id));
+      computeAdoptionUnread(rows);
+    });
+
+    const onAdoptionSeen = () => computeAdoptionUnread(latestPets);
+    window.addEventListener('awc-adoption-seen', onAdoptionSeen);
+
+    return () => {
+      unsub();
+      window.removeEventListener('awc-adoption-seen', onAdoptionSeen);
+    };
+  }, [toast]);
+
+  useEffect(() => {
+    if (!user?.uid || user.role === 'admin') {
+      setEventAlertCount(0);
+      return;
+    }
+
+    const seenKey = `awc_seen_event_alerts_${user.uid}`;
+    const visitedKey = `awc_visited_event_alerts_${user.uid}`;
+    let latestRegs = [];
+    let latestEvents = [];
+    let regsLoaded = false;
+    let eventsLoaded = false;
+
+    const getIdSet = (key) => {
+      try {
+        return new Set(JSON.parse(localStorage.getItem(key) || '[]'));
+      } catch {
+        return new Set();
+      }
+    };
+
+    const saveIdSet = (key, idSet) => {
+      try {
+        localStorage.setItem(key, JSON.stringify(Array.from(idSet).slice(-100)));
+      } catch {
+        // Ignore storage quota issues
+      }
+    };
+
+    const evaluateAlerts = () => {
+      if (!regsLoaded || !eventsLoaded) return;
+      const matched = getActiveRegisteredEvents(latestRegs, latestEvents);
+      const happeningOrSoon = matched.filter((item) => item.schedule.isHappeningOrSoon);
+
+      const visitedSet = getIdSet(visitedKey);
+      const unseenDotItems = happeningOrSoon.filter((item) => !visitedSet.has(String(item.registration.id)));
+      setEventAlertCount(pathnameRef.current === '/events' ? 0 : unseenDotItems.length);
+
+      const seenToastSet = getIdSet(seenKey);
+      const firstUnseen = happeningOrSoon.find(
+        (item) => !seenToastSet.has(String(item.registration.id))
+      );
+
+      if (firstUnseen) {
+        const evTitle = firstUnseen.event?.title || firstUnseen.registration.event_title || 'AWC Event';
+        const timeLoc = [firstUnseen.event?.date, firstUnseen.event?.time, firstUnseen.event?.location]
+          .filter(Boolean)
+          .join(' · ');
+        const headline =
+          firstUnseen.schedule.state === 'today'
+            ? `📅 Happening Today: ${evTitle}`
+            : firstUnseen.schedule.state === 'tonight_before'
+              ? `🌙 Reminder · Tomorrow's Event: ${evTitle}`
+              : `📅 Upcoming Event Reminder: ${evTitle}`;
+        toast({
+          title: headline,
+          description: timeLoc || 'You are registered for this drive. Check Events or Dashboard for details.',
+        });
+        for (const m of happeningOrSoon) {
+          seenToastSet.add(String(m.registration.id));
+        }
+        saveIdSet(seenKey, seenToastSet);
+      }
+    };
+
+    const onEventsSeen = () => {
+      const matched = getActiveRegisteredEvents(latestRegs, latestEvents);
+      const visitedSet = getIdSet(visitedKey);
+      for (const m of matched) {
+        if (m.schedule.isHappeningOrSoon) {
+          visitedSet.add(String(m.registration.id));
+        }
+      }
+      saveIdSet(visitedKey, visitedSet);
+      setEventAlertCount(0);
+    };
+
+    window.addEventListener('awc-events-seen', onEventsSeen);
+    const clockTimer = setInterval(() => evaluateAlerts(), 60 * 1000);
+
+    const unsubRegs = subscribeMyRegistrations(user.uid, (rows) => {
+      latestRegs = Array.isArray(rows) ? rows : [];
+      regsLoaded = true;
+      evaluateAlerts();
+    });
+
+    const unsubEvents = subscribeCmsCollection('events', (rows) => {
+      latestEvents = Array.isArray(rows) ? rows : [];
+      eventsLoaded = true;
+      evaluateAlerts();
+    });
+
+    return () => {
+      unsubRegs();
+      unsubEvents();
+      clearInterval(clockTimer);
+      window.removeEventListener('awc-events-seen', onEventsSeen);
+    };
+  }, [user?.uid, user?.role, toast]);
+
   const onHome = location.pathname === '/';
 
   const dashPath = user?.role === 'admin' ? '/admin' : '/dashboard';
@@ -171,7 +324,7 @@ const Navbar = () => {
                 to={l.to}
                 end={l.to === '/'}
                 className={({ isActive }) =>
-                  `inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 rounded-full text-[13px] xl:text-[13.5px] transition-colors whitespace-nowrap shrink-0 ${
+                  `inline-flex items-center gap-1.5 px-2 xl:px-2.5 py-2 rounded-full text-[12.5px] xl:text-[13px] transition-colors whitespace-nowrap shrink-0 ${
                     isActive ? 'text-[#1e3a2a] bg-[#1e3a2a]/8' : 'text-[#1e3a2a]/75 hover:text-[#1e3a2a]'
                   }`
                 }
@@ -180,7 +333,20 @@ const Navbar = () => {
                 {l.to === '/awareness' && hasNewAwareness && (
                   <span
                     aria-label="New awareness video"
-                    className="w-2 h-2 rounded-full bg-[#e89670] animate-pulse shrink-0"
+                    className="w-2 h-2 rounded-full bg-[#e89670] shrink-0"
+                  />
+                )}
+                {l.to === '/adoption' && hasNewAdoption && (
+                  <span
+                    aria-label="New pet available for adoption"
+                    className="w-2 h-2 rounded-full bg-[#e89670] shrink-0"
+                  />
+                )}
+                {l.to === '/events' && eventAlertCount > 0 && (
+                  <span
+                    aria-label={`${eventAlertCount} registered event notification`}
+                    title={`${eventAlertCount} registered event(s) happening today or soon`}
+                    className="w-2 h-2 rounded-full bg-[#e89670] shrink-0"
                   />
                 )}
               </NavLink>
@@ -229,7 +395,13 @@ const Navbar = () => {
                 <span className="inline-flex items-center gap-2">
                   {l.label}
                   {l.to === '/awareness' && hasNewAwareness && (
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#e89670] animate-pulse" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#e89670]" />
+                  )}
+                  {l.to === '/adoption' && hasNewAdoption && (
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#e89670]" />
+                  )}
+                  {l.to === '/events' && eventAlertCount > 0 && (
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#e89670]" />
                   )}
                 </span>
                 <ArrowUpRight size={16} className="opacity-40" />

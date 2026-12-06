@@ -6,6 +6,7 @@ import Footer from './components/Footer';
 import Home from './pages/Home';
 import About from './pages/About';
 import Activities from './pages/Activities';
+import Adoption from './pages/Adoption';
 import Awareness from './pages/Awareness';
 import Gallery from './pages/Gallery';
 import Team from './pages/Team';
@@ -59,6 +60,7 @@ function App() {
                   <Route path="/" element={<Home />} />
                   <Route path="/about" element={<About />} />
                   <Route path="/activities" element={<Activities />} />
+                  <Route path="/adoption" element={<Adoption />} />
                   <Route path="/awareness" element={<Awareness />} />
                   <Route path="/events" element={<Events />} />
                   <Route path="/queries" element={<Queries />} />

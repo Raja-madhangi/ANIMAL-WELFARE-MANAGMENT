@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Link, Navigate } from 'react-router-dom';
-import { CalendarDays, MegaphoneIcon, ClipboardList, User, Mail, HelpCircle, ShieldAlert } from 'lucide-react';
+import { CalendarDays, MegaphoneIcon, ClipboardList, User, Mail, HelpCircle, ShieldAlert, PawPrint, Bell } from 'lucide-react';
 import { LOGO } from '../mock';
 import {
   subscribeMyApplications,
@@ -10,7 +10,9 @@ import {
   subscribeMyQueries,
   subscribeMyRescues,
   subscribeMyEmails,
+  subscribeMyAdoptionRequests,
 } from '../lib/awcFirestore';
+import { getActiveRegisteredEvents } from '../lib/eventSchedule';
 import { useToast } from '../hooks/use-toast';
 
 const YEAR_OPTIONS = ['1st Year', '2nd Year', '3rd Year', '4th Year', '5th Year', 'PG / Research'];
@@ -22,8 +24,10 @@ const Dashboard = () => {
   const [announcements, setAnnouncements] = useState([]);
   const [emails, setEmails] = useState([]);
   const [myRegistrations, setMyRegistrations] = useState([]);
+  const [eventsList, setEventsList] = useState([]);
   const [myQueries, setMyQueries] = useState([]);
   const [myRescues, setMyRescues] = useState([]);
+  const [myAdoptions, setMyAdoptions] = useState([]);
   const [activeEmail, setActiveEmail] = useState(null);
   const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -65,9 +69,14 @@ const Dashboard = () => {
     const unsubs = [
       subscribeMyApplications(user.uid, setApps),
       subscribeCmsCollection('announcements', setAnnouncements),
-      subscribeMyRegistrations(user.uid, setMyRegistrations),
+      subscribeCmsCollection('events', setEventsList),
+      subscribeMyRegistrations(user.uid, (rows) => {
+        setMyRegistrations(rows);
+        window.dispatchEvent(new Event('awc-events-seen'));
+      }),
       subscribeMyQueries(user.uid, setMyQueries),
       subscribeMyRescues(user.uid, setMyRescues),
+      subscribeMyAdoptionRequests(user.uid, setMyAdoptions),
       subscribeMyEmails(user.uid, (rows) => {
         const seen = getSeenSet();
         if (!initialLoad && rows.length > 0) {
@@ -134,6 +143,11 @@ const Dashboard = () => {
     }
   };
 
+  const activeRegisteredEvents = getActiveRegisteredEvents(myRegistrations, eventsList);
+  const upcomingRegisteredAlerts = activeRegisteredEvents.filter(
+    (item) => item.schedule.isHappeningOrSoon
+  );
+
   return (
     <div className="pt-24 sm:pt-32 pb-16 sm:pb-24">
       <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-10">
@@ -145,8 +159,54 @@ const Dashboard = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mt-7 sm:mt-10">
+        {upcomingRegisteredAlerts.length > 0 && (
+          <div className="mt-6 rounded-2xl bg-[#1e3a2a] text-[#efe6cf] p-4 sm:p-5 border border-[#e89670]/45 shadow-sm">
+            <div className="flex items-center gap-2 text-[#e89670] text-xs font-bold uppercase tracking-wider mb-3">
+              <Bell size={14} />
+              <span>Your Registered Event Notifications ({upcomingRegisteredAlerts.length})</span>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              {upcomingRegisteredAlerts.map(({ registration, event, schedule }) => (
+                <div
+                  key={registration.id}
+                  className="rounded-xl bg-[#efe6cf]/10 border border-[#efe6cf]/15 p-3.5 flex flex-col justify-between gap-2"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[#e89670] text-[#1e3a2a]">
+                        {schedule.label}
+                      </span>
+                      <span className="text-[11px] font-mono text-[#efe6cf]/75">
+                        Pass: {registration.id}
+                      </span>
+                    </div>
+                    <div className="font-serif-display text-lg text-[#efe6cf] mt-1.5">
+                      {event?.title || registration.event_title}
+                    </div>
+                    <div className="text-xs text-[#efe6cf]/80 mt-1">
+                      {[event?.date, event?.time, event?.location].filter(Boolean).join(' · ') || 'Schedule confirmed — check Events page'}
+                    </div>
+                  </div>
+                  <div className="pt-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#efe6cf]/70">
+                      Report 10 mins early with College ID
+                    </span>
+                    <Link
+                      to={`/events?id=${encodeURIComponent(event?.id || registration.event_id)}`}
+                      className="text-[11px] font-semibold text-[#e89670] hover:underline shrink-0"
+                    >
+                      View Event →
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 mt-7 sm:mt-10">
           <StatCard icon={<CalendarDays size={18} />} label="Registered events" value={myRegistrations.length} />
+          <StatCard icon={<PawPrint size={18} />} label="Pet adoptions" value={myAdoptions.length} />
           <StatCard icon={<HelpCircle size={18} />} label="My queries" value={myQueries.length} />
           <StatCard icon={<ClipboardList size={18} />} label="Club applications" value={apps.length} />
           <StatCard icon={<MegaphoneIcon size={18} />} label="Announcements" value={announcements.length} />
@@ -263,26 +323,96 @@ const Dashboard = () => {
               </div>
             ) : (
               <div className="space-y-3">
-                {myRegistrations.map((r) => (
-                  <div key={r.id} className="p-4 rounded-xl bg-[#e8dfc4]/60 border border-[#1e3a2a]/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div>
-                      <div className="font-serif-display text-lg text-[#1e3a2a]">{r.event_title}</div>
-                      <div className="text-[12px] text-[#1e3a2a]/70 mt-1">
-                        Registered on: {new Date(r.created_at).toLocaleDateString()} · ID: <span className="font-mono">{r.id}</span>
-                      </div>
-                      {r.answers && (
-                        <div className="mt-2 text-xs text-[#1e3a2a]/80 bg-white/50 p-2.5 rounded-lg space-y-1">
-                          {r.answers.notes && <div><strong>Notes:</strong> {r.answers.notes}</div>}
-                          {r.answers.preferred_slot && <div><strong>Slot:</strong> {r.answers.preferred_slot}</div>}
-                          {r.answers.campus_zone && <div><strong>Area:</strong> {r.answers.campus_zone}</div>}
+                {myRegistrations.map((r) => {
+                  const matchedInfo = activeRegisteredEvents.find((item) => item.registration.id === r.id);
+                  const liveEv = matchedInfo?.event;
+                  const sched = matchedInfo?.schedule;
+                  return (
+                    <div key={r.id} className="p-4 rounded-xl bg-[#e8dfc4]/60 border border-[#1e3a2a]/10 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="font-serif-display text-lg text-[#1e3a2a]">{liveEv?.title || r.event_title}</div>
+                          {r.status !== 'cancelled' && sched?.isHappeningOrSoon && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[#e89670] text-[#1e3a2a]">
+                              {sched.label}
+                            </span>
+                          )}
                         </div>
-                      )}
+                        {(liveEv?.date || liveEv?.time || liveEv?.location) && (
+                          <div className="text-[12px] text-[#1e3a2a]/85 font-medium mt-1">
+                            {[liveEv.date, liveEv.time, liveEv.location].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        <div className="text-[12px] text-[#1e3a2a]/70 mt-1">
+                          Registered on: {new Date(r.created_at).toLocaleDateString()} · ID: <span className="font-mono">{r.id}</span>
+                          {r.reminder_sent_at && (
+                            <span className="ml-2 text-[#1e3a2a] font-medium">
+                              · Reminder sent {new Date(r.reminder_sent_at).toLocaleDateString()}
+                            </span>
+                          )}
+                        </div>
+                        {r.answers && (
+                          <div className="mt-2 text-xs text-[#1e3a2a]/80 bg-white/50 p-2.5 rounded-lg space-y-1">
+                            {r.answers.notes && <div><strong>Notes:</strong> {r.answers.notes}</div>}
+                            {r.answers.preferred_slot && <div><strong>Slot:</strong> {r.answers.preferred_slot}</div>}
+                            {r.answers.campus_zone && <div><strong>Area:</strong> {r.answers.campus_zone}</div>}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex-shrink-0 self-start md:self-center">
+                        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-[#1e3a2a] text-[#efe6cf] uppercase">
+                          {r.status || 'Confirmed'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex-shrink-0 self-start md:self-center">
-                      <span className="px-3 py-1 rounded-full text-xs font-semibold bg-[#1e3a2a] text-[#efe6cf] uppercase">
-                        {r.status || 'Confirmed'}
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+
+          {/* My Pet Adoption Applications */}
+          <Panel title="My Pet Adoption Applications" className="lg:col-span-2">
+            {myAdoptions.length === 0 ? (
+              <div className="p-6 text-center">
+                <Empty text="You haven't applied to adopt a companion yet." />
+                <Link to="/adoption" className="inline-flex items-center gap-2 bg-[#1e3a2a] text-[#efe6cf] px-5 py-2.5 rounded-full text-[13px] mt-2">
+                  Meet Adoptable Pets →
+                </Link>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {myAdoptions.map((req) => (
+                  <div key={req.id} className="p-4 rounded-xl bg-[#e8dfc4]/60 border border-[#1e3a2a]/10 space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-serif-display text-lg text-[#1e3a2a]">
+                          {req.pet_name} <span className="text-xs font-sans text-[#1e3a2a]/65">({req.pet_species})</span>
+                        </div>
+                        <div className="text-[12px] text-[#1e3a2a]/70 mt-0.5">
+                          Applied on {req.created_at ? new Date(req.created_at).toLocaleDateString() : 'Recent'} · {req.residence_type}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold uppercase ${
+                          req.status === 'approved'
+                            ? 'bg-emerald-100 text-emerald-900'
+                            : req.status === 'meetup_scheduled'
+                              ? 'bg-blue-100 text-blue-900'
+                              : req.status === 'rejected'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-[#e89670]/25 text-[#1e3a2a]'
+                        }`}
+                      >
+                        {String(req.status || 'pending').replace(/_/g, ' ')}
                       </span>
                     </div>
+                    {req.admin_reply && (
+                      <div className="p-3 bg-white/75 rounded-lg text-xs border border-[#1e3a2a]/15 text-[#1e3a2a]">
+                        <span className="font-semibold">Adoption Desk Update:</span>
+                        <p className="mt-1 whitespace-pre-line text-[#1e3a2a]/85">{req.admin_reply}</p>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

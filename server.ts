@@ -52,6 +52,7 @@ const COOKIE_NAME = "awc_session";
 const ALLOWED_CMS_COLLECTIONS = new Set([
   "activities",
   "awareness",
+  "adoptions",
   "gallery",
   "team",
   "testimonials",
@@ -59,7 +60,7 @@ const ALLOWED_CMS_COLLECTIONS = new Set([
   "announcements",
 ]);
 
-const SINGLETON_TABLES = new Set(["stats", "admin_auth"]);
+const SINGLETON_TABLES = new Set(["stats", "admin_auth", "email_settings"]);
 const DESC_SORTED_TABLES = new Set([
   "users",
   "applications",
@@ -68,6 +69,8 @@ const DESC_SORTED_TABLES = new Set([
   "rescues",
   "emails",
   "awareness",
+  "adoptions",
+  "adoption_requests",
 ]);
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -698,6 +701,73 @@ const defaultAwareness = [
   },
 ];
 
+const defaultAdoptions = [
+  {
+    id: "adp1",
+    name: "Milo",
+    species: "Dog",
+    breed: "Indian Pariah (Indie)",
+    age: "5 Months",
+    gender: "Male",
+    vaccinated: "Yes (DHPPi & 1st Anti-Rabies)",
+    sterilized: "Scheduled at 6 months",
+    location: "AWC Campus Foster Zone, PSG Tech",
+    temperament: "Playful, affectionate, quick learner, loves morning campus walks.",
+    health_notes: "Vet-cleared by GreenPaws Clinic, dewormed, healthy appetite.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-22T09:00:00.000Z",
+  },
+  {
+    id: "adp2",
+    name: "Chai",
+    species: "Cat",
+    breed: "Ginger Tabby Shorthair",
+    age: "3 Months",
+    gender: "Female",
+    vaccinated: "Yes (1st Tricat Done)",
+    sterilized: "Due at 5 months",
+    location: "Peelamedu Student Foster Care",
+    temperament: "Gentle, purrs easily, litter-trained and comfortable indoors.",
+    health_notes: "Rescued near Canteen Lane, fully recovered and flea-treated.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-21T09:00:00.000Z",
+  },
+  {
+    id: "adp3",
+    name: "Bruno",
+    species: "Dog",
+    breed: "Indian Pariah (Indie)",
+    age: "2 Years",
+    gender: "Male",
+    vaccinated: "Fully Vaccinated",
+    sterilized: "Yes (ABC Neutered)",
+    location: "South Gate Care Sanctuary, PSG Tech",
+    temperament: "Calm, loyal, gentle around students, walks well on a leash.",
+    health_notes: "Routine yearly booster completed; great for a family home or yard.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-19T09:00:00.000Z",
+  },
+  {
+    id: "adp4",
+    name: "Nila",
+    species: "Cat",
+    breed: "Calico Shorthair",
+    age: "8 Months",
+    gender: "Female",
+    vaccinated: "Fully Vaccinated",
+    sterilized: "Yes (Spayed)",
+    location: "GreenPaws Foster Network, Coimbatore",
+    temperament: "Quiet, independent yet affectionate, loves sunny windowsills.",
+    health_notes: "Healthy spayed young cat, ideal for apartments and quiet homes.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-16T09:00:00.000Z",
+  },
+];
+
 const defaultQueries = [
   {
     id: "q-1",
@@ -1177,11 +1247,11 @@ app.post("/api/auth/reset-password", async (req, res) => {
     return;
   }
 
-  const smtp = getSmtpConfig();
+  const smtp = await getSmtpConfig();
   if (!smtp.configured) {
     res.status(400).json({
       detail:
-        "Real email (SMTP) is not configured yet. Ask an AWC Admin to add SMTP_USER and SMTP_PASS in Settings > Secrets, or ask them to assist with your account.",
+        "Real Gmail delivery is not connected yet. Ask an AWC Admin to connect Club Gmail inside Admin Panel → Email & Password.",
     });
     return;
   }
@@ -1517,12 +1587,147 @@ app.get("/api/admin/email-status", async (req, res) => {
     res.status(403).json({ detail: "Admin access required" });
     return;
   }
-  const smtp = getSmtpConfig();
+  const smtp = await getSmtpConfig();
   res.json({
     configured: smtp.configured,
+    source: smtp.source,
     host: smtp.host,
     port: smtp.port,
     secure: smtp.secure,
+    senderEmail: smtp.fromEmail || smtp.user || "",
+    updatedAt: smtp.updatedAt || "",
+  });
+});
+
+app.put("/api/admin/email-settings", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const smtpUser = cleanStr(req.body?.smtp_user, 180).toLowerCase();
+  const rawHost = cleanStr(req.body?.smtp_host, 140) || "smtp.gmail.com";
+  const host = rawHost;
+  const rawPort = Number(req.body?.smtp_port);
+  const port = Number.isFinite(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 465;
+  const secure = port === 465;
+
+  if (!smtpUser || !smtpUser.includes("@") || /[\r\n]/.test(smtpUser)) {
+    res.status(400).json({ detail: "Please enter a valid sender Gmail address." });
+    return;
+  }
+
+  const rawInputPass = String(req.body?.smtp_pass || "").trim();
+  const saved = await readTable<any>("email_settings", {});
+  let pass = host.toLowerCase().includes("gmail")
+    ? rawInputPass.replace(/\s+/g, "")
+    : rawInputPass;
+
+  if (!pass && saved?.smtpUser === smtpUser && saved?.encryptedPass) {
+    pass = decryptSmtpSecret(saved.encryptedPass);
+  }
+
+  if (!pass || /[\r\n]/.test(pass)) {
+    res.status(400).json({
+      detail: "Please enter your 16-character Google App Password (no spaces needed).",
+    });
+    return;
+  }
+
+  const testRecipient = cleanStr(req.body?.test_to || smtpUser, 180).toLowerCase();
+  if (!testRecipient || !testRecipient.includes("@") || /[\r\n]/.test(testRecipient)) {
+    res.status(400).json({ detail: "Please enter a valid recipient email for test verification." });
+    return;
+  }
+
+  const overrideCfg: ResolvedSmtpConfig = {
+    configured: true,
+    source: "admin_panel",
+    host,
+    port,
+    secure,
+    user: smtpUser,
+    pass,
+    fromEmail: smtpUser,
+  };
+
+  const verifyResult = await sendRealSmtpMail(
+    {
+      to: testRecipient,
+      subject: "AWC PSG Tech — Gmail Delivery Connected!",
+      text: [
+        `Hello ${user.name || "AWC Coordinator"},`,
+        "",
+        "Your Animal Welfare Club (PSG Tech) portal is now connected to real Gmail delivery.",
+        `Connected Sender Gmail: ${smtpUser}`,
+        "",
+        "Students will now receive real Gmail emails for:",
+        "• Event Registrations & Upcoming Event Reminders",
+        "• Student Sign Up & Password Reset OTP Codes",
+        "• Volunteer Applications & Coordinator Approvals",
+        "• Emergency Rescue Updates, Queries & Awareness Videos",
+        "",
+        "Animal Welfare Club · PSG Tech",
+      ].join("\n"),
+    },
+    overrideCfg
+  );
+
+  if (!verifyResult.delivered) {
+    res.status(400).json({
+      detail:
+        verifyResult.reason ||
+        "Could not sign in to Gmail SMTP. Please verify your Gmail address and 16-character Google App Password.",
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  await writeTable("email_settings", {
+    enabled: true,
+    smtpUser,
+    fromEmail: smtpUser,
+    host,
+    port,
+    encryptedPass: encryptSmtpSecret(pass),
+    updatedAt: nowIso,
+    updatedBy: user.email,
+  });
+
+  res.json({
+    success: true,
+    configured: true,
+    source: "admin_panel",
+    senderEmail: smtpUser,
+    host,
+    port,
+    testedTo: testRecipient,
+    messageId: verifyResult.messageId || "",
+    updatedAt: nowIso,
+  });
+});
+
+app.delete("/api/admin/email-settings", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+  await writeTable("email_settings", {
+    enabled: false,
+    smtpUser: "",
+    fromEmail: "",
+    host: "smtp.gmail.com",
+    port: 465,
+    encryptedPass: "",
+    updatedAt: new Date().toISOString(),
+  });
+  const smtp = await getSmtpConfig();
+  res.json({
+    success: true,
+    configured: smtp.configured,
+    source: smtp.source,
     senderEmail: smtp.fromEmail || smtp.user || "",
   });
 });
@@ -1534,15 +1739,15 @@ app.post("/api/admin/email-test", async (req, res) => {
     return;
   }
 
-  const smtp = getSmtpConfig();
+  const smtp = await getSmtpConfig();
   if (!smtp.configured) {
     res.status(400).json({
-      detail: "SMTP is not configured yet. Add SMTP_USER and SMTP_PASS in Settings > Secrets, then retry.",
+      detail: "Club Gmail is not connected yet. Connect your Gmail + App Password below first.",
     });
     return;
   }
 
-  const toEmail = cleanStr(req.body?.to_email || user.email, 180).toLowerCase();
+  const toEmail = cleanStr(req.body?.to_email || smtp.fromEmail || user.email, 180).toLowerCase();
   if (!toEmail || !toEmail.includes("@") || /[\r\n]/.test(toEmail)) {
     res.status(400).json({ detail: "Please enter a valid recipient email address." });
     return;
@@ -1561,7 +1766,7 @@ app.post("/api/admin/email-test", async (req, res) => {
       "Real student email notifications are now working for:",
       "• Student Sign Up & Welcome Confirmation",
       "• Volunteer Applications & Admin Approvals",
-      "• Event Registrations & Status Updates",
+      "• Event Registrations & Event Reminders",
       "• Emergency Rescue Tickets & Rescue Updates",
       "• Activity Queries & Coordinator Replies",
       "• New Awareness Video Alerts",
@@ -1573,7 +1778,7 @@ app.post("/api/admin/email-test", async (req, res) => {
 
   if (!result.delivered) {
     res.status(502).json({
-      detail: result.reason || "SMTP test delivery failed. Verify SMTP_USER and Gmail App Password.",
+      detail: result.reason || "Gmail test delivery failed. Verify your Gmail App Password.",
     });
     return;
   }
@@ -1738,24 +1943,118 @@ function formatBrandedEmailHtml(subject: string, bodyText: string): string {
   `.trim();
 }
 
-function getSmtpConfig() {
-  const user = (process.env.SMTP_USER || "").trim();
-  const pass = (process.env.SMTP_PASS || "").trim();
-  const rawHost = (process.env.SMTP_HOST || "").trim();
-  const host = rawHost || (user && pass ? "smtp.gmail.com" : "");
-  const rawPort = Number(process.env.SMTP_PORT || "");
-  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 465;
-  const secure = port === 465;
-  const fromEmail = (process.env.SMTP_FROM || "").trim() || user;
-  const configured = Boolean(host && port && user && pass);
-  return { configured, host, port, secure, user, pass, fromEmail };
+function stripEnvQuotes(val: string | undefined): string {
+  return String(val || "").trim().replace(/^["']|["']$/g, "").trim();
 }
 
-async function sendRealSmtpMail(params: {
-  to: string;
-  subject: string;
-  text: string;
-}): Promise<{ delivered: boolean; reason?: string; messageId?: string }> {
+function getConfigEncryptionKey(): Buffer {
+  return crypto.scryptSync(SESSION_SECRET, "awc-smtp-aes-salt-v1", 32);
+}
+
+function encryptSmtpSecret(plain: string): string {
+  const key = getConfigEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`;
+}
+
+function decryptSmtpSecret(payload: string): string {
+  try {
+    const parts = String(payload || "").split(":");
+    if (parts.length !== 3) return "";
+    const [ivHex, tagHex, encHex] = parts;
+    const key = getConfigEncryptionKey();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    const dec = Buffer.concat([decipher.update(Buffer.from(encHex, "hex")), decipher.final()]);
+    return dec.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+interface ResolvedSmtpConfig {
+  configured: boolean;
+  source: "env" | "admin_panel" | "none";
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  fromEmail: string;
+  updatedAt?: string;
+}
+
+async function getSmtpConfig(): Promise<ResolvedSmtpConfig> {
+  const envUser = stripEnvQuotes(process.env.SMTP_USER);
+  const rawEnvPass = stripEnvQuotes(process.env.SMTP_PASS);
+  if (envUser && rawEnvPass) {
+    const rawHost = stripEnvQuotes(process.env.SMTP_HOST);
+    const host = rawHost || "smtp.gmail.com";
+    const pass = host.toLowerCase().includes("gmail")
+      ? rawEnvPass.replace(/\s+/g, "")
+      : rawEnvPass;
+    const rawPort = Number(stripEnvQuotes(process.env.SMTP_PORT));
+    const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 465;
+    const secure = port === 465;
+    const fromEmail = stripEnvQuotes(process.env.SMTP_FROM) || envUser;
+    return { configured: true, source: "env", host, port, secure, user: envUser, pass, fromEmail };
+  }
+
+  try {
+    const saved = await readTable<any>("email_settings", {});
+    if (saved && saved.enabled !== false && saved.smtpUser && saved.encryptedPass) {
+      const pass = decryptSmtpSecret(saved.encryptedPass);
+      if (pass) {
+        const host = cleanStr(saved.host || "smtp.gmail.com", 140);
+        const portNum = Number(saved.port);
+        const port = Number.isFinite(portNum) && portNum > 0 ? portNum : 465;
+        return {
+          configured: true,
+          source: "admin_panel",
+          host,
+          port,
+          secure: port === 465,
+          user: cleanStr(saved.smtpUser, 180),
+          pass,
+          fromEmail: cleanStr(saved.fromEmail || saved.smtpUser, 180),
+          updatedAt: cleanStr(saved.updatedAt || "", 64),
+        };
+      }
+    }
+  } catch {
+    // Ignore read error and fall through to unconfigured
+  }
+
+  return {
+    configured: false,
+    source: "none",
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    user: "",
+    pass: "",
+    fromEmail: "",
+  };
+}
+
+function formatSmtpAuthHint(rawMsg: string): string {
+  if (/badcredentials|username and password not accepted|application-specific password|535/i.test(rawMsg)) {
+    return "Gmail rejected login: Google requires a 16-character App Password (not your regular Gmail password). Enable 2-Step Verification on your Google Account and generate an App Password at myaccount.google.com/apppasswords.";
+  }
+  return rawMsg;
+}
+
+async function sendRealSmtpMail(
+  params: {
+    to: string;
+    subject: string;
+    text: string;
+  },
+  overrideConfig?: ResolvedSmtpConfig
+): Promise<{ delivered: boolean; reason?: string; messageId?: string }> {
   const to = cleanStr(params.to, 180).toLowerCase();
   const subject = cleanStr(params.subject, 240);
   const text = cleanStr(params.text, 5000);
@@ -1764,26 +2063,26 @@ async function sendRealSmtpMail(params: {
     return { delivered: false, reason: "Invalid recipient or subject format." };
   }
 
-  const smtp = getSmtpConfig();
+  const smtp = overrideConfig || (await getSmtpConfig());
   if (!smtp.configured) {
     return {
       delivered: false,
-      reason: "SMTP credentials (SMTP_USER and SMTP_PASS) are not configured in Settings > Secrets.",
+      reason: "Club Gmail is not connected yet. Connect Gmail in Admin Panel → Email & Password.",
     };
   }
 
-  try {
+  const trySend = async (port: number, secure: boolean) => {
     const transporter = nodemailer.createTransport({
       host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
+      port,
+      secure,
       auth: { user: smtp.user, pass: smtp.pass },
       connectionTimeout: 8000,
       greetingTimeout: 8000,
       socketTimeout: 12000,
     });
 
-    const info = await transporter.sendMail({
+    return transporter.sendMail({
       from: `"AWC PSG Tech" <${smtp.fromEmail}>`,
       replyTo: smtp.fromEmail,
       to,
@@ -1791,12 +2090,31 @@ async function sendRealSmtpMail(params: {
       text,
       html: formatBrandedEmailHtml(subject, text),
     });
+  };
 
+  try {
+    const info = await trySend(smtp.port, smtp.secure);
     return { delivered: true, messageId: info?.messageId || "" };
   } catch (err: any) {
     const msg = String(err?.message || "SMTP send error");
-    console.warn(`[AWC SMTP] Failed delivering email to ${to}:`, msg);
-    return { delivered: false, reason: msg };
+    const isAuthErr =
+      Number(err?.responseCode) === 535 ||
+      /auth|invalid login|username and password|application-specific password|badcredentials/i.test(msg);
+
+    if (!isAuthErr && smtp.port === 465) {
+      try {
+        const fallbackInfo = await trySend(587, false);
+        return { delivered: true, messageId: fallbackInfo?.messageId || "" };
+      } catch (fallbackErr: any) {
+        const fbMsg = formatSmtpAuthHint(String(fallbackErr?.message || msg));
+        console.warn(`[AWC SMTP] Failed delivering email to ${to}:`, fbMsg);
+        return { delivered: false, reason: fbMsg };
+      }
+    }
+
+    const formatted = formatSmtpAuthHint(msg);
+    console.warn(`[AWC SMTP] Failed delivering email to ${to}:`, formatted);
+    return { delivered: false, reason: formatted };
   }
 }
 
@@ -1816,14 +2134,14 @@ async function createStudentEmailNotice(params: {
   to: string;
   subject: string;
   body: string;
-}): Promise<{ delivered: boolean }> {
+}): Promise<{ delivered: boolean; reason?: string }> {
   const cleanTo = cleanStr(params.to, 180).toLowerCase();
   const cleanSubject = cleanStr(params.subject, 240);
   const cleanBody = cleanStr(params.body, 4000);
 
   const mailRes = cleanTo.includes("@")
     ? await sendRealSmtpMail({ to: cleanTo, subject: cleanSubject, text: cleanBody })
-    : { delivered: false };
+    : { delivered: false, reason: "Invalid student email address." };
 
   const notice = {
     id: `mail_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
@@ -1838,7 +2156,7 @@ async function createStudentEmailNotice(params: {
 
   await insertRecord("emails", notice);
   broadcastSync("emails");
-  return { delivered: Boolean(mailRes.delivered) };
+  return { delivered: Boolean(mailRes.delivered), reason: mailRes.reason };
 }
 
 async function notifyStudentsOfAwarenessVideo(video: Record<string, any>): Promise<void> {
@@ -1850,7 +2168,7 @@ async function notifyStudentsOfAwarenessVideo(video: Record<string, any>): Promi
   const duration = cleanStr(video.duration, 30);
   const description = cleanStr(video.description || "Watch the new awareness session on the Awareness page.", 1200);
   const nowIso = new Date().toISOString();
-  const smtpConfigured = getSmtpConfig().configured;
+  const smtpConfigured = (await getSmtpConfig()).configured;
 
   const seenEmails = new Set<string>();
   const uniqueUsers = users.filter((u) => {
@@ -1875,6 +2193,98 @@ async function notifyStudentsOfAwarenessVideo(video: Record<string, any>): Promi
       `Overview: ${description}`,
       "",
       "Open the Awareness page on the AWC website to watch the full video.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+    status: "sent",
+    smtp_delivered: false,
+    timestamp: nowIso,
+  }));
+
+  if (notices.length === 0) return;
+
+  if (mongoDb && mongoConnected) {
+    await mongoDb.collection<any>("emails").insertMany(notices.map((n) => ({ ...n })));
+  } else {
+    const existing = await readTable<any[]>("emails", []);
+    await writeTable("emails", [...notices, ...existing]);
+  }
+
+  broadcastSync("emails");
+
+  if (smtpConfigured) {
+    void (async () => {
+      const BATCH_SIZE = 5;
+      let anyDelivered = false;
+      for (let i = 0; i < notices.length; i += BATCH_SIZE) {
+        const batch = notices.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map((n) =>
+            sendRealSmtpMail({
+              to: n.to,
+              subject: n.subject,
+              text: n.body,
+            })
+          )
+        );
+        for (let j = 0; j < batch.length; j++) {
+          if (results[j]?.delivered) {
+            anyDelivered = true;
+            await updateRecord("emails", "id", batch[j].id, { smtp_delivered: true }).catch(() => {});
+          }
+        }
+      }
+      if (anyDelivered) {
+        broadcastSync("emails");
+      }
+    })();
+  }
+}
+
+async function notifyStudentsOfNewAdoptionPet(pet: Record<string, any>): Promise<void> {
+  const users = await readTable<UserRecord[]>("users", []);
+  if (!Array.isArray(users) || users.length === 0) return;
+
+  const petName = cleanStr(pet.name || "Rescued Companion", 120);
+  const species = cleanStr(pet.species || "Pet", 40);
+  const breed = cleanStr(pet.breed || "Indie", 80);
+  const age = cleanStr(pet.age || "Young", 40);
+  const gender = cleanStr(pet.gender || "", 24);
+  const vaccinated = cleanStr(pet.vaccinated || "Vet Checked", 80);
+  const location = cleanStr(pet.location || "PSG Tech Campus Foster", 140);
+  const temperament = cleanStr(
+    pet.temperament || "Friendly rescued companion looking for a loving forever home.",
+    600
+  );
+  const nowIso = new Date().toISOString();
+  const smtpConfigured = (await getSmtpConfig()).configured;
+
+  const seenEmails = new Set<string>();
+  const uniqueUsers = users.filter((u) => {
+    const em = cleanStr(u?.email, 180).toLowerCase();
+    if (!u || !(u.id || u.uid) || !em.includes("@") || seenEmails.has(em)) return false;
+    seenEmails.add(em);
+    return true;
+  });
+
+  const notices = uniqueUsers.map((u, idx) => ({
+    id: `mail_${Date.now()}_${idx}_${crypto.randomBytes(2).toString("hex")}`,
+    recipient_uid: cleanStr(u.id || u.uid, 128),
+    to: cleanStr(u.email, 180).toLowerCase(),
+    subject: `New Pet Available for Adoption: ${petName} (${species})`,
+    body: [
+      `Dear ${cleanStr(u.name || "Student", 120)},`,
+      "",
+      "A rescued animal is now looking for a loving forever home through Animal Welfare Club (PSG Tech):",
+      "",
+      `Name: ${petName}`,
+      `Details: ${species} · ${breed} · ${age}${gender ? ` · ${gender}` : ""}`,
+      `Medical: ${vaccinated}`,
+      `Foster Location: ${location}`,
+      `Personality: ${temperament}`,
+      "",
+      "Open the Pet Adoption page on the AWC website to view details and submit an adoption application.",
       "",
       "Warm regards,",
       "Animal Welfare Club · PSG Tech",
@@ -2264,6 +2674,7 @@ app.post("/api/event-registrations", async (req, res) => {
 
   const allEvents = await readTable<any[]>("events", defaultEvents);
   const matchedEvent = allEvents.find((ev) => String(ev.id) === eventId);
+  const timing = getServerEventTiming(matchedEvent);
   const toEmail = await resolveStudentEmailByUid(user.uid, newReg.email);
 
   const eventDetails = [
@@ -2273,14 +2684,22 @@ app.post("/api/event-registrations", async (req, res) => {
     matchedEvent?.location ? `Location: ${matchedEvent.location}` : "",
   ].filter(Boolean);
 
-  await createStudentEmailNotice({
+  const timingHeadline = timing.isHappeningToday
+    ? `🔔 HAPPENING TODAY: Your registration for "${newReg.event_title}" is confirmed — the event is taking place today!`
+    : timing.isUpcomingSoon
+      ? `📅 COMING UP SOON: Your registration for "${newReg.event_title}" is confirmed — this event starts soon (${timing.label})!`
+      : `Your registration for "${newReg.event_title}" is confirmed!`;
+
+  const confirmDelivery = await createStudentEmailNotice({
     recipient_uid: user.uid,
     to: toEmail,
-    subject: `Event Registration Confirmed: ${cleanStr(newReg.event_title, 140)}`,
+    subject: timing.isHappeningToday
+      ? `Happening Today · Registration Confirmed: ${cleanStr(newReg.event_title, 130)}`
+      : `Event Registration Confirmed: ${cleanStr(newReg.event_title, 140)}`,
     body: [
       `Dear ${newReg.name},`,
       "",
-      `Your registration for "${newReg.event_title}" is confirmed!`,
+      timingHeadline,
       "",
       `Registration Pass ID: ${newReg.id}`,
       `Roll / Register No: ${newReg.register_no || "STUDENT"}`,
@@ -2289,17 +2708,395 @@ app.post("/api/event-registrations", async (req, res) => {
       newReg.answers?.preferred_slot ? `Preferred Slot: ${cleanStr(newReg.answers.preferred_slot, 120)}` : null,
       newReg.answers?.campus_zone ? `Preferred Area: ${cleanStr(newReg.answers.campus_zone, 120)}` : null,
       "",
-      "Please report at the venue 10 minutes before the scheduled start time. You can also view this pass anytime on your Student Dashboard.",
+      "You will receive a one-time reminder the night before the event (from 6:00 PM). Please report at the venue 10 minutes before the scheduled start time.",
       "",
       "Warm regards,",
       "Animal Welfare Club · PSG Tech",
     ]
       .filter((line): line is string => line !== null)
       .join("\n"),
-  }).catch(() => {});
+  }).catch((err: any) => ({ delivered: false, reason: String(err?.message || "Email notice failed") }));
 
-  res.json(newReg);
+  const smtp = await getSmtpConfig();
+  const confirmationSmtp = Boolean(confirmDelivery?.delivered);
+  const confirmationSmtpError = confirmationSmtp ? "" : cleanStr(confirmDelivery?.reason || "", 320);
+
+  const regPatch: Record<string, any> = {
+    confirmation_smtp: confirmationSmtp,
+    confirmation_smtp_error: confirmationSmtpError,
+  };
+  if (timing.shouldAutoNotify && timing.dateKey) {
+    regPatch.auto_reminder_sent_for_key = timing.dateKey;
+    regPatch.auto_reminder_sent_at = new Date().toISOString();
+  }
+
+  await updateRecord("event_registrations", "id", newReg.id, regPatch).catch(() => {});
+  broadcastSync("event_registrations");
+
+  res.json({
+    ...newReg,
+    confirmation_smtp: confirmationSmtp,
+    confirmation_smtp_error: confirmationSmtpError,
+    email_sent: confirmationSmtp,
+    email_error: confirmationSmtpError,
+    smtp_configured: smtp.configured,
+    event_timing: timing,
+  });
 });
+
+async function sendReminderForRegistration(
+  reg: Record<string, any>,
+  matchedEvent: Record<string, any> | undefined,
+  customNote = "",
+  isAutomatic = false,
+  autoKey = ""
+): Promise<{ id: string; to: string; delivered: boolean; reason?: string; reminder_sent_at: string }> {
+  const toEmail = await resolveStudentEmailByUid(reg.user_id, reg.email);
+  const eventTitle = cleanStr(reg.event_title || matchedEvent?.title || "AWC Event", 160);
+  const cleanNote = cleanStr(customNote, 1000);
+  const timing = getServerEventTiming(matchedEvent);
+
+  const eventDetails = [
+    `Event: ${eventTitle}`,
+    matchedEvent?.date ? `Date: ${matchedEvent.date}` : null,
+    matchedEvent?.time ? `Time: ${matchedEvent.time}` : null,
+    matchedEvent?.location ? `Location: ${matchedEvent.location}` : null,
+    reg.answers?.preferred_slot
+      ? `Your Slot: ${cleanStr(reg.answers.preferred_slot, 120)}`
+      : null,
+    reg.answers?.campus_zone
+      ? `Your Assigned Area: ${cleanStr(reg.answers.campus_zone, 120)}`
+      : null,
+  ].filter((line): line is string => line !== null);
+
+  const bodyLines = [
+    `Dear ${cleanStr(reg.name || "Student", 120)},`,
+    "",
+    timing.isHappeningToday
+      ? `HAPPENING TODAY: This is your one-time reminder for the Animal Welfare Club (PSG Tech) event you registered for today!`
+      : timing.isNightBefore
+        ? `Good evening! This is your night-before reminder for the Animal Welfare Club (PSG Tech) event you registered for tomorrow!`
+        : `This is your one-time reminder for the Animal Welfare Club (PSG Tech) event you registered for!`,
+    "",
+    `Registration Pass ID: ${reg.id}`,
+    `Roll / Register No: ${cleanStr(reg.register_no || "STUDENT", 40)}`,
+    ...eventDetails,
+  ];
+
+  if (cleanNote) {
+    bodyLines.push("", "Coordinator Reminder Note:", cleanNote);
+  }
+
+  bodyLines.push(
+    "",
+    "Please carry your PSG Tech College ID card and report 10 minutes before the scheduled start time.",
+    "You can also check your registration pass anytime on your Student Dashboard.",
+    "",
+    "Warm regards,",
+    "Animal Welfare Club · PSG Tech"
+  );
+
+  const subjectPrefix = timing.isHappeningToday
+    ? "Happening Today"
+    : timing.isNightBefore
+      ? "Tomorrow's Event Reminder"
+      : "Event Reminder";
+  const resMail = await createStudentEmailNotice({
+    recipient_uid: reg.user_id || "",
+    to: toEmail,
+    subject: `${subjectPrefix}: ${eventTitle}${matchedEvent?.date ? ` (${cleanStr(matchedEvent.date, 40)})` : ""}`,
+    body: bodyLines.join("\n"),
+  });
+
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, any> = {
+    reminder_sent_at: nowIso,
+    reminder_count: (Number(reg.reminder_count) || 0) + 1,
+    last_reminder_smtp: resMail.delivered,
+    auto_reminder_sent_at: reg.auto_reminder_sent_at || nowIso,
+    updated_at: nowIso,
+  };
+  if (autoKey) {
+    patch.auto_reminder_sent_for_key = autoKey;
+  }
+  await updateRecord("event_registrations", "id", String(reg.id), patch);
+
+  return {
+    id: String(reg.id),
+    to: toEmail,
+    delivered: resMail.delivered,
+    reason: resMail.reason,
+    reminder_sent_at: nowIso,
+  };
+}
+
+function getIstYmd(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+function getIstWeekday(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+  }).format(date);
+}
+
+function addDaysYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getIstHour(date = new Date()): number {
+  const hrStr = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    hour12: false,
+  }).format(date);
+  const n = Number(hrStr);
+  return Number.isFinite(n) ? n % 24 : 0;
+}
+
+const SERVER_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const SERVER_WEEKDAY_FULL = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+];
+
+function parseServerEventYmd(rawDate: unknown, now = new Date()): string {
+  const s = String(rawDate || "").trim();
+  if (!s) return "";
+  const lower = s.toLowerCase();
+  const todayIst = getIstYmd(now);
+
+  if (/\b(today|tonight|happening today|ongoing|now)\b/.test(lower)) {
+    return todayIst;
+  }
+  if (/\btomorrow\b/.test(lower)) {
+    return addDaysYmd(todayIst, 1);
+  }
+
+  const isoMatch = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y.padStart(4, "0")}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+
+  const dmyMatch = s.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+  if (dmyMatch) {
+    const [, d, m, y] = dmyMatch;
+    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+
+  if (/\d/.test(s)) {
+    const parsed = Date.parse(s);
+    if (Number.isFinite(parsed)) {
+      return getIstYmd(new Date(parsed));
+    }
+  }
+
+  for (let idx = 0; idx < SERVER_WEEKDAY_FULL.length; idx++) {
+    const name = SERVER_WEEKDAY_FULL[idx];
+    if (new RegExp(`\\b${name}\\b`, "i").test(lower)) {
+      const todayShort = getIstWeekday(now);
+      const todayIdx = SERVER_WEEKDAYS.indexOf(todayShort);
+      if (todayIdx >= 0) {
+        const delta = (idx - todayIdx + 7) % 7;
+        return addDaysYmd(todayIst, delta);
+      }
+    }
+  }
+
+  return "";
+}
+
+function getServerEventTiming(
+  ev: { date?: string; time?: string } | undefined,
+  now = new Date()
+): {
+  isHappeningToday: boolean;
+  isNightBefore: boolean;
+  isUpcomingSoon: boolean;
+  shouldAutoNotify: boolean;
+  dateKey: string;
+  label: string;
+} {
+  const rawDate = String(ev?.date || "").trim();
+  const lower = rawDate.toLowerCase();
+  const todayIst = getIstYmd(now);
+  const tomorrowIst = addDaysYmd(todayIst, 1);
+  const istHour = getIstHour(now);
+
+  if (/\bweekend\b/.test(lower)) {
+    const weekday = getIstWeekday(now);
+    const isWeekend = weekday === "Sat" || weekday === "Sun";
+    const isFridayNight = weekday === "Fri" && istHour >= 18;
+    if (isWeekend) {
+      return {
+        isHappeningToday: true,
+        isNightBefore: false,
+        isUpcomingSoon: true,
+        shouldAutoNotify: true,
+        dateKey: `weekend-${todayIst}`,
+        label: "Happening Today · Weekend Drive",
+      };
+    }
+    if (isFridayNight) {
+      return {
+        isHappeningToday: false,
+        isNightBefore: true,
+        isUpcomingSoon: true,
+        shouldAutoNotify: true,
+        dateKey: `weekend-${tomorrowIst}`,
+        label: "Tomorrow · Night Before",
+      };
+    }
+    return {
+      isHappeningToday: false,
+      isNightBefore: false,
+      isUpcomingSoon: false,
+      shouldAutoNotify: false,
+      dateKey: "",
+      label: rawDate || "Every Weekend",
+    };
+  }
+
+  const eventYmd = parseServerEventYmd(rawDate, now);
+  if (!eventYmd) {
+    return {
+      isHappeningToday: false,
+      isNightBefore: false,
+      isUpcomingSoon: false,
+      shouldAutoNotify: false,
+      dateKey: "",
+      label: rawDate || "TBA",
+    };
+  }
+
+  if (eventYmd === todayIst) {
+    return {
+      isHappeningToday: true,
+      isNightBefore: false,
+      isUpcomingSoon: true,
+      shouldAutoNotify: true,
+      dateKey: eventYmd,
+      label: "Happening Today",
+    };
+  }
+  if (eventYmd === tomorrowIst) {
+    const isNightBefore = istHour >= 18;
+    return {
+      isHappeningToday: false,
+      isNightBefore,
+      isUpcomingSoon: isNightBefore,
+      shouldAutoNotify: isNightBefore,
+      dateKey: eventYmd,
+      label: isNightBefore ? "Tomorrow · Night Before" : "Tomorrow",
+    };
+  }
+
+  return {
+    isHappeningToday: false,
+    isNightBefore: false,
+    isUpcomingSoon: false,
+    shouldAutoNotify: false,
+    dateKey: eventYmd,
+    label: rawDate,
+  };
+}
+
+function hasEventReminderBeenSent(reg: Record<string, any> | undefined): boolean {
+  if (!reg) return false;
+  return Boolean(
+    reg.reminder_sent_at ||
+      reg.auto_reminder_sent_at ||
+      (Number(reg.reminder_count) || 0) > 0
+  );
+}
+
+let scheduledReminderRunning = false;
+async function runScheduledEventReminders(): Promise<void> {
+  if (scheduledReminderRunning) return;
+  scheduledReminderRunning = true;
+  try {
+    const events = await readTable<any[]>("events", defaultEvents);
+    const registrations = await readTable<any[]>("event_registrations", []);
+    if (!Array.isArray(events) || !Array.isArray(registrations) || registrations.length === 0) {
+      return;
+    }
+
+    const activeEvents: Array<{ ev: any; timing: ReturnType<typeof getServerEventTiming> }> = [];
+    for (const ev of events) {
+      const timing = getServerEventTiming(ev);
+      if (timing.shouldAutoNotify && timing.dateKey) {
+        activeEvents.push({ ev, timing });
+      }
+    }
+
+    if (activeEvents.length === 0) return;
+
+    let notifiedAny = false;
+    for (const reg of registrations) {
+      if (!reg || reg.status === "cancelled" || hasEventReminderBeenSent(reg)) continue;
+      const matched = activeEvents.find(
+        ({ ev }) =>
+          String(ev.id) === String(reg.event_id) ||
+          (ev.title && reg.event_title && String(ev.title).toLowerCase() === String(reg.event_title).toLowerCase())
+      );
+      if (!matched) continue;
+
+      const { ev, timing } = matched;
+      await sendReminderForRegistration(reg, ev, "", true, timing.dateKey).catch(() => {});
+      notifiedAny = true;
+    }
+
+    if (notifiedAny) {
+      broadcastSync("event_registrations");
+      broadcastSync("emails");
+    }
+  } catch (err) {
+    console.warn("[AWC Reminder Scheduler] Check failed:", err);
+  } finally {
+    scheduledReminderRunning = false;
+  }
+}
+
+async function notifyRegisteredStudentsOfEventUpdate(
+  prevEvent: Record<string, any>,
+  nextEvent: Record<string, any>
+): Promise<void> {
+  if (cleanStr(prevEvent.title, 160) === cleanStr(nextEvent.title, 160)) return;
+
+  const registrations = await readTable<any[]>("event_registrations", []);
+  const targets = registrations.filter(
+    (r) =>
+      r &&
+      r.status !== "cancelled" &&
+      (String(r.event_id) === String(nextEvent.id) ||
+        (r.event_title &&
+          prevEvent.title &&
+          String(r.event_title).toLowerCase() === String(prevEvent.title).toLowerCase()))
+  );
+
+  for (const reg of targets) {
+    await updateRecord("event_registrations", "id", String(reg.id), {
+      event_title: cleanStr(nextEvent.title, 180),
+    }).catch(() => {});
+  }
+  if (targets.length > 0) {
+    broadcastSync("event_registrations");
+  }
+}
 
 app.get("/api/event-registrations", async (req, res) => {
   const user = await resolveAuthUser(req);
@@ -2386,6 +3183,473 @@ app.delete("/api/event-registrations/:id", async (req, res) => {
   }
   await deleteRecord("event_registrations", "id", id);
   broadcastSync("event_registrations");
+  res.json({ success: true });
+});
+
+app.post("/api/event-registrations/:id/remind", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const id = cleanStr(req.params.id, 128);
+  const customNote = cleanStr(req.body?.message, 1000);
+  const registrations = await readTable<any[]>("event_registrations", []);
+  const reg = registrations.find((r) => String(r.id) === id);
+  if (!reg) {
+    res.status(404).json({ detail: "Registration not found" });
+    return;
+  }
+  if (reg.status === "cancelled") {
+    res.status(400).json({ detail: "Cannot send a reminder for a cancelled registration." });
+    return;
+  }
+  if (hasEventReminderBeenSent(reg)) {
+    res.status(400).json({ detail: "One-time reminder has already been sent to this registered student." });
+    return;
+  }
+
+  const events = await readTable<any[]>("events", defaultEvents);
+  const matchedEvent = events.find(
+    (ev) => String(ev.id) === String(reg.event_id) || ev.title === reg.event_title
+  );
+
+  const result = await sendReminderForRegistration(reg, matchedEvent, customNote, false);
+  const smtp = await getSmtpConfig();
+  broadcastSync("event_registrations");
+
+  res.json({
+    success: true,
+    id: result.id,
+    to: result.to,
+    smtp_delivered: result.delivered,
+    smtp_configured: smtp.configured,
+    smtp_error: result.reason || "",
+    reminder_sent_at: result.reminder_sent_at,
+  });
+});
+
+app.post("/api/events/remind", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const filterTitle = cleanStr(req.body?.event_title, 180);
+  const filterId = cleanStr(req.body?.event_id, 128);
+  const customNote = cleanStr(req.body?.message, 1000);
+
+  const registrations = await readTable<any[]>("event_registrations", []);
+  const events = await readTable<any[]>("events", defaultEvents);
+
+  const matchingConfirmed = registrations.filter((r) => {
+    if (!r || r.status === "cancelled") return false;
+    if (filterId && filterId !== "All") {
+      return String(r.event_id) === filterId;
+    }
+    if (filterTitle && filterTitle !== "All") {
+      return r.event_title === filterTitle;
+    }
+    return true;
+  });
+
+  if (matchingConfirmed.length === 0) {
+    res.status(400).json({
+      detail: "No confirmed student registrations found for the selected event.",
+    });
+    return;
+  }
+
+  const targets = matchingConfirmed.filter((r) => !hasEventReminderBeenSent(r));
+  if (targets.length === 0) {
+    res.status(400).json({
+      detail: "All registered students for this event have already received their one-time reminder.",
+    });
+    return;
+  }
+
+  let deliveredCount = 0;
+  let lastError = "";
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+    const batch = targets.slice(i, i + BATCH_SIZE);
+    const results = await Promise.allSettled(
+      batch.map((reg) => {
+        const matchedEvent = events.find(
+          (ev) => String(ev.id) === String(reg.event_id) || ev.title === reg.event_title
+        );
+        return sendReminderForRegistration(reg, matchedEvent, customNote, false);
+      })
+    );
+    for (const r of results) {
+      if (r.status === "fulfilled") {
+        if (r.value.delivered) {
+          deliveredCount++;
+        } else if (!lastError && r.value.reason) {
+          lastError = r.value.reason;
+        }
+      }
+    }
+  }
+
+  const smtp = await getSmtpConfig();
+  broadcastSync("event_registrations");
+  res.json({
+    success: true,
+    total: targets.length,
+    emails_delivered: deliveredCount,
+    smtp_configured: smtp.configured,
+    smtp_error: lastError,
+  });
+});
+
+// --- PET ADOPTION APPLICATIONS & NOTIFICATIONS ---
+app.post("/api/adoption-requests", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    res.status(401).json({ detail: "Please sign in first to submit an adoption application." });
+    return;
+  }
+
+  const petId = cleanStr(req.body?.pet_id, 128);
+  if (!petId) {
+    res.status(400).json({ detail: "Please select a pet to apply for." });
+    return;
+  }
+
+  const pets = await readTable<any[]>("adoptions", defaultAdoptions);
+  const matchedPet = pets.find((p) => String(p.id) === petId);
+  if (!matchedPet) {
+    res.status(404).json({ detail: "Selected pet profile was not found." });
+    return;
+  }
+  if (String(matchedPet.status || "").toLowerCase() === "adopted") {
+    res.status(400).json({ detail: `${matchedPet.name} has already found a forever home!` });
+    return;
+  }
+
+  const applicantName = cleanStr(req.body?.applicant_name || user.name, 120);
+  const applicantEmail = cleanStr(req.body?.email || user.email, 180).toLowerCase();
+  const phone = cleanStr(req.body?.phone || user.phone, 40);
+  const residenceType = cleanStr(req.body?.residence_type || "Day Scholar (Family Home)", 100);
+  const reason = cleanStr(req.body?.reason, 2000);
+
+  if (!applicantName || !applicantEmail.includes("@") || !phone || !reason) {
+    res.status(400).json({
+      detail: "Name, valid email address, phone number, and care plan are required.",
+    });
+    return;
+  }
+
+  const existingReqs = await readTable<any[]>("adoption_requests", []);
+  const dup = existingReqs.find(
+    (r) => r.pet_id === petId && r.user_id === user.uid && r.status !== "rejected"
+  );
+  if (dup) {
+    res.status(400).json({ detail: `You already have an active adoption request for ${matchedPet.name}!` });
+    return;
+  }
+
+  const newReq = {
+    id: `adoptreq_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+    pet_id: petId,
+    pet_name: cleanStr(matchedPet.name || "Rescued Pet", 120),
+    pet_species: cleanStr(matchedPet.species || "Pet", 40),
+    user_id: user.uid,
+    applicant_name: applicantName,
+    register_no: cleanStr(req.body?.register_no || user.register_no || "STUDENT", 40).toUpperCase(),
+    department: cleanStr(req.body?.department || user.department || "PSG Tech", 140),
+    year: cleanStr(req.body?.year || user.year || "Student", 60),
+    email: applicantEmail,
+    phone,
+    residence_type: residenceType,
+    family_consent: cleanStr(req.body?.family_consent || "Yes, full household consent", 120),
+    pet_experience: cleanStr(req.body?.pet_experience || "First-time pet parent", 200),
+    preferred_meetup_date: cleanStr(req.body?.preferred_meetup_date || "", 60),
+    reason,
+    status: "pending",
+    admin_reply: "",
+    email_sent: false,
+    email_error: "",
+    created_at: new Date().toISOString(),
+  };
+
+  await insertRecord("adoption_requests", newReq);
+  broadcastSync("adoption_requests");
+
+  const toEmail = await resolveStudentEmailByUid(user.uid, newReq.email);
+  const studentDelivery = await createStudentEmailNotice({
+    recipient_uid: user.uid,
+    to: toEmail,
+    subject: `Pet Adoption Application Received: ${newReq.pet_name} (${newReq.pet_species})`,
+    body: [
+      `Dear ${newReq.applicant_name},`,
+      "",
+      `Thank you for stepping up to give ${newReq.pet_name} a loving forever home!`,
+      "",
+      `Application ID: ${newReq.id}`,
+      `Pet: ${newReq.pet_name} (${newReq.pet_species})`,
+      `Living Setup: ${newReq.residence_type}`,
+      `Household Consent: ${newReq.family_consent}`,
+      newReq.preferred_meetup_date ? `Preferred Meet & Greet Date: ${newReq.preferred_meetup_date}` : null,
+      "Current Status: Pending Coordinator Review",
+      "",
+      "An AWC Adoption Coordinator will review your care plan and schedule a campus meet-and-greet soon. Updates will arrive here by email and in your Student Dashboard.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ]
+      .filter((line): line is string => line !== null)
+      .join("\n"),
+  }).catch((err: any) => ({ delivered: false, reason: String(err?.message || "") }));
+
+  const emailSent = Boolean(studentDelivery?.delivered);
+  const emailError = emailSent ? "" : cleanStr(studentDelivery?.reason || "", 320);
+
+  await updateRecord("adoption_requests", "id", newReq.id, {
+    email_sent: emailSent,
+    email_error: emailError,
+  }).catch(() => {});
+
+  const smtp = await getSmtpConfig();
+  if (smtp.configured) {
+    void (async () => {
+      const adminAuth = await readTable<AdminRecord>("admin_auth", {
+        email: BOOTSTRAPPED_ADMIN_EMAIL,
+        name: "AWC Administrator",
+        passwordHash: "",
+      });
+      const adminEmail = cleanStr(adminAuth?.email || BOOTSTRAPPED_ADMIN_EMAIL, 180);
+      if (adminEmail.includes("@")) {
+        await sendRealSmtpMail({
+          to: adminEmail,
+          subject: `New Pet Adoption Request: ${newReq.pet_name} — ${newReq.applicant_name}`,
+          text: [
+            `New Pet Adoption Application submitted on the AWC portal:`,
+            "",
+            `Pet: ${newReq.pet_name} (${newReq.pet_species})`,
+            `Student: ${newReq.applicant_name} (${newReq.register_no} · ${newReq.department})`,
+            `Email: ${newReq.email} | Phone: ${newReq.phone}`,
+            `Living Setup: ${newReq.residence_type}`,
+            `Consent: ${newReq.family_consent}`,
+            `Care Plan: ${newReq.reason}`,
+            "",
+            "Open Admin Panel → Pet Adoption to approve, schedule a meetup, or reply.",
+          ].join("\n"),
+        }).catch(() => {});
+      }
+    })();
+  }
+
+  broadcastSync("adoption_requests");
+  res.json({
+    ...newReq,
+    email_sent: emailSent,
+    email_error: emailError,
+    smtp_configured: smtp.configured,
+  });
+});
+
+app.get("/api/adoption-requests", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+  const requests = await readTable<any[]>("adoption_requests", []);
+  res.json(requests);
+});
+
+app.get("/api/adoption-requests/mine", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    res.status(401).json({ detail: "Unauthorized" });
+    return;
+  }
+  const requests = await readTable<any[]>("adoption_requests", []);
+  res.json(requests.filter((r) => r.user_id === user.uid));
+});
+
+app.put("/api/adoption-requests/:id/status", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const id = cleanStr(req.params.id, 128);
+  const statusVal = cleanStr(req.body?.status, 40);
+  if (!["pending", "meetup_scheduled", "approved", "rejected"].includes(statusVal)) {
+    res.status(400).json({ detail: "Invalid adoption request status" });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, any> = {
+    status: statusVal,
+    updated_at: nowIso,
+  };
+  if (req.body?.admin_reply !== undefined) {
+    patch.admin_reply = cleanStr(req.body.admin_reply, 2000);
+  }
+
+  const updated = await updateRecord<any>("adoption_requests", "id", id, patch);
+  if (!updated) {
+    res.status(404).json({ detail: "Adoption request not found" });
+    return;
+  }
+
+  if (statusVal === "approved" && updated.pet_id) {
+    await updateRecord("adoptions", "id", String(updated.pet_id), { status: "Adopted" }, defaultAdoptions).catch(() => {});
+    broadcastSync("adoptions");
+  } else if (statusVal === "meetup_scheduled" && updated.pet_id) {
+    const pets = await readTable<any[]>("adoptions", defaultAdoptions);
+    const pet = pets.find((p) => String(p.id) === String(updated.pet_id));
+    if (pet && (!pet.status || pet.status === "Available")) {
+      await updateRecord("adoptions", "id", String(updated.pet_id), { status: "Pending Review" }, defaultAdoptions).catch(() => {});
+      broadcastSync("adoptions");
+    }
+  }
+
+  let mailResult: { delivered: boolean; reason?: string } = { delivered: false };
+  if (updated.user_id) {
+    const toEmail = await resolveStudentEmailByUid(updated.user_id, updated.email);
+    const petTitle = cleanStr(updated.pet_name || "Rescued Pet", 120);
+    const statusSubject =
+      statusVal === "approved"
+        ? `Adoption Approved! Welcome Home ${petTitle}`
+        : statusVal === "meetup_scheduled"
+          ? `Meet & Greet Scheduled for ${petTitle} — AWC PSG Tech`
+          : statusVal === "rejected"
+            ? `Update on Your Adoption Request for ${petTitle}`
+            : `Adoption Application Status Update — ${petTitle}`;
+
+    const statusLine =
+      statusVal === "approved"
+        ? `Congratulations! Your adoption application for ${petTitle} has been APPROVED by Animal Welfare Club (PSG Tech).`
+        : statusVal === "meetup_scheduled"
+          ? `Good news! Our Adoption Coordinator would like to schedule a campus Meet & Greet for ${petTitle}.`
+          : statusVal === "rejected"
+            ? `Thank you for applying to adopt ${petTitle}. At this stage we could not finalize this placement, though other rescued animals still need caring homes.`
+            : `Your adoption application for ${petTitle} is currently back under coordinator review.`;
+
+    const lines = [
+      `Dear ${cleanStr(updated.applicant_name || "Student", 120)},`,
+      "",
+      statusLine,
+      "",
+      `Application ID: ${updated.id}`,
+      `Status: ${statusVal.replace(/_/g, " ").toUpperCase()}`,
+    ];
+    if (updated.admin_reply) {
+      lines.push("", "Coordinator Note & Meetup Details:", updated.admin_reply);
+    }
+    lines.push("", "Warm regards,", "Animal Welfare Club · PSG Tech");
+
+    mailResult = await createStudentEmailNotice({
+      recipient_uid: updated.user_id,
+      to: toEmail,
+      subject: statusSubject,
+      body: lines.join("\n"),
+    }).catch((err: any) => ({ delivered: false, reason: String(err?.message || "") }));
+  }
+
+  const smtp = await getSmtpConfig();
+  broadcastSync("adoption_requests");
+  res.json({
+    ...updated,
+    smtp_delivered: Boolean(mailResult.delivered),
+    smtp_configured: smtp.configured,
+    smtp_error: mailResult.reason || "",
+  });
+});
+
+app.post("/api/adoption-requests/:id/remind", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const id = cleanStr(req.params.id, 128);
+  const customNote = cleanStr(req.body?.message, 1000);
+  const requests = await readTable<any[]>("adoption_requests", []);
+  const reqItem = requests.find((r) => String(r.id) === id);
+  if (!reqItem) {
+    res.status(404).json({ detail: "Adoption request not found" });
+    return;
+  }
+
+  const toEmail = await resolveStudentEmailByUid(reqItem.user_id, reqItem.email);
+  const petName = cleanStr(reqItem.pet_name || "Rescued Pet", 120);
+  const bodyLines = [
+    `Dear ${cleanStr(reqItem.applicant_name || "Student", 120)},`,
+    "",
+    `This is a reminder regarding your pet adoption application for ${petName} with Animal Welfare Club (PSG Tech).`,
+    "",
+    `Application ID: ${reqItem.id}`,
+    `Current Status: ${String(reqItem.status || "pending").replace(/_/g, " ").toUpperCase()}`,
+  ];
+  if (customNote) {
+    bodyLines.push("", "Coordinator Reminder Message:", customNote);
+  } else if (reqItem.admin_reply) {
+    bodyLines.push("", "Coordinator Note:", reqItem.admin_reply);
+  }
+  bodyLines.push(
+    "",
+    "Please carry your College ID & family consent contact details if visiting for a meet-and-greet.",
+    "",
+    "Warm regards,",
+    "Animal Welfare Club · PSG Tech"
+  );
+
+  const mailRes = await createStudentEmailNotice({
+    recipient_uid: reqItem.user_id || "",
+    to: toEmail,
+    subject: `Adoption Follow-up Reminder: ${petName}`,
+    body: bodyLines.join("\n"),
+  });
+
+  const nowIso = new Date().toISOString();
+  await updateRecord("adoption_requests", "id", id, {
+    reminder_sent_at: nowIso,
+    updated_at: nowIso,
+  }).catch(() => {});
+  const smtp = await getSmtpConfig();
+  broadcastSync("adoption_requests");
+
+  res.json({
+    success: true,
+    id,
+    to: toEmail,
+    smtp_delivered: mailRes.delivered,
+    smtp_configured: smtp.configured,
+    smtp_error: mailRes.reason || "",
+    reminder_sent_at: nowIso,
+  });
+});
+
+app.delete("/api/adoption-requests/:id", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    res.status(401).json({ detail: "Unauthorized" });
+    return;
+  }
+  const id = cleanStr(req.params.id, 128);
+  const requests = await readTable<any[]>("adoption_requests", []);
+  const target = requests.find((r) => r.id === id);
+  if (!target) {
+    res.status(404).json({ detail: "Adoption request not found" });
+    return;
+  }
+  if (user.role !== "admin" && target.user_id !== user.uid) {
+    res.status(403).json({ detail: "Forbidden" });
+    return;
+  }
+  await deleteRecord("adoption_requests", "id", id);
+  broadcastSync("adoption_requests");
   res.json({ success: true });
 });
 
@@ -2746,6 +4010,7 @@ async function getClubContextSummary(): Promise<string> {
   const activities = await readTable<any[]>("activities", defaultActivities);
   const announcements = await readTable<any[]>("announcements", defaultAnnouncements);
   const awareness = await readTable<any[]>("awareness", defaultAwareness);
+  const adoptions = await readTable<any[]>("adoptions", defaultAdoptions);
   const team = await readTable<any[]>("team", defaultTeam);
 
   const eventsSummary = events
@@ -2768,6 +4033,12 @@ async function getClubContextSummary(): Promise<string> {
     .map((w) => `${w.title} (${w.category || "Awareness"})`)
     .join(", ");
 
+  const adoptionsSummary = adoptions
+    .filter((p) => p.status !== "Adopted")
+    .slice(0, 6)
+    .map((p) => `${p.name} (${p.species}, ${p.age})`)
+    .join(", ");
+
   const teamSummary = team
     .slice(0, 8)
     .map((t) => `${t.name} (${t.role})`)
@@ -2778,8 +4049,9 @@ Reply fast, warmly, and concisely (2-3 short sentences or 3 concise bullet point
 
 Facts:
 - Helpline: +91 94422 12345 / +91 90000 12345 | Email: awc@psgtech.ac.in | IG: @awc.psgtech.
-- Website Pages (do NOT tell users to type slash commands): Click the "Save Animal" button for rescue + GPS pin, visit Awareness page for first-aid & rabies awareness videos, Join Us page to volunteer, Events page to register, or Queries page to ask questions.
+- Website Pages (do NOT tell users to type slash commands): Click the "Save Animal" button for rescue + GPS pin, visit Pet Adoption page to apply to adopt rescued pets, Awareness page for first-aid & rabies awareness videos, Join Us page to volunteer, Events page to register, or Queries page to ask questions.
 - Campus Hotspots: Main Block, Hostel Q Block (6 AM feeding), Hostel A/B/C/D, PSG Tech Parking, Sports Ground, Hostel Road & South Gate.
+- Adoptable Pets: ${adoptionsSummary || "Check the Pet Adoption page for currently fostered dogs and cats"}.
 - Activities: ${activitiesSummary}.
 - Awareness Videos: ${awarenessSummary}.
 - Events: ${eventsSummary}.
@@ -3175,6 +4447,8 @@ function getDefaultForCms(coll: string): any[] {
       return defaultActivities;
     case "awareness":
       return defaultAwareness;
+    case "adoptions":
+      return defaultAdoptions;
     case "gallery":
       return defaultGallery;
     case "team":
@@ -3200,6 +4474,26 @@ function sanitizeCmsItem(coll: string, raw: Record<string, any>): Record<string,
         image: cleanStr(raw.image, 1500000),
         description: cleanStr(raw.description || "Details updated by admin.", 2000),
       };
+    case "adoptions": {
+      const validStatus = ["Available", "Pending Review", "Adopted"].includes(raw.status)
+        ? raw.status
+        : "Available";
+      return {
+        name: cleanStr(raw.name || "Rescued Companion", 100),
+        species: cleanStr(raw.species || "Dog", 40),
+        breed: cleanStr(raw.breed || "Indian Pariah (Indie)", 80),
+        age: cleanStr(raw.age || "Young", 40),
+        gender: cleanStr(raw.gender || "Male", 24),
+        vaccinated: cleanStr(raw.vaccinated || "Vaccinated", 100),
+        sterilized: cleanStr(raw.sterilized || "Assessed by Vet", 80),
+        location: cleanStr(raw.location || "AWC Campus Foster Zone, PSG Tech", 160),
+        temperament: cleanStr(raw.temperament || "Gentle, friendly companion looking for a loving home.", 1000),
+        health_notes: cleanStr(raw.health_notes || "Vet-checked and healthy.", 1000),
+        image: sanitizeMediaUrl(raw.image, true, 1500000),
+        status: validStatus,
+        created_at: cleanStr(raw.created_at || new Date().toISOString(), 64),
+      };
+    }
     case "gallery":
       return {
         image: cleanStr(raw.image, 1500000),
@@ -3288,6 +4582,8 @@ app.post("/api/:coll", async (req, res) => {
   cachedClubContext = null;
   if (coll === "awareness") {
     await notifyStudentsOfAwarenessVideo(newItem);
+  } else if (coll === "adoptions") {
+    await notifyStudentsOfNewAdoptionPet(newItem);
   }
   broadcastSync(coll);
   res.json(newItem);
@@ -3321,9 +4617,16 @@ app.put("/api/:coll/:id", async (req, res) => {
     patch,
     getDefaultForCms(coll)
   );
+  const finalItem = updated || { ...existing, ...patch };
   cachedClubContext = null;
+  if (coll === "events") {
+    await notifyRegisteredStudentsOfEventUpdate(existing, finalItem).catch((err) =>
+      console.warn("[AWC Event Update Notify] Failed:", err)
+    );
+    void runScheduledEventReminders();
+  }
   broadcastSync(coll);
-  res.json(updated || { ...existing, ...patch });
+  res.json(finalItem);
 });
 
 app.delete("/api/:coll/:id", async (req, res) => {
@@ -3371,6 +4674,7 @@ async function seedInitialData(): Promise<void> {
   });
   await seedCollectionIfEmpty("activities", defaultActivities);
   await seedCollectionIfEmpty("awareness", defaultAwareness);
+  await seedCollectionIfEmpty("adoptions", defaultAdoptions);
   await seedCollectionIfEmpty("gallery", defaultGallery);
   await seedCollectionIfEmpty("testimonials", defaultTestimonials);
   await seedCollectionIfEmpty("team", defaultTeam);
@@ -3397,28 +4701,16 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, "0.0.0.0", () => {
+  app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
   });
 
-  server.on("error", (err: any) => {
-    if (err.code === "EADDRINUSE") {
-      console.error(
-        `\nPort ${PORT} already use la irukku. Pazhaya server close pannunga:\n` +
-          `  taskkill /IM node.exe /F\n` +
-          `Apram thirumba "npx tsx server.ts" run pannunga.\n`
-      );
-      process.exit(1);
-    }
-    throw err;
-  });
-
-  const shutdown = () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1500).unref();
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  setTimeout(() => {
+    void runScheduledEventReminders();
+  }, 6000);
+  setInterval(() => {
+    void runScheduledEventReminders();
+  }, 2 * 60 * 1000);
 }
 
 startServer();

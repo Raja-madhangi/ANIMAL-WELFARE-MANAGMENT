@@ -30,9 +30,12 @@ import {
   EyeOff,
   Video,
   Send,
+  Bell,
+  PawPrint,
 } from 'lucide-react';
 import { Map as GoogleMap, AdvancedMarker, Pin, InfoWindow } from '@vis.gl/react-google-maps';
 import { LOGO } from '../mock';
+import { resolvePetImage } from '../lib/petImages';
 import { useToast } from '../hooks/use-toast';
 import { useMapsConfig } from '../context/MapsContext';
 import { PSG_CAMPUS_CENTER } from '../components/LiveLocationDetector';
@@ -54,15 +57,25 @@ import {
   subscribeAllRegistrations,
   updateRegistrationStatus,
   deleteRegistration,
+  sendRegistrationReminder,
+  sendEventBulkReminder,
+  getAdminEmailStatus,
+  saveAdminEmailSettings,
+  disconnectAdminEmailSettings,
   subscribeAllUsers,
   deleteUserProfile,
   subscribeAllRescues,
   updateRescueStatus,
+  subscribeAllAdoptionRequests,
+  updateAdoptionRequestStatus,
+  sendAdoptionRequestReminder,
+  deleteAdoptionRequest,
 } from '../lib/awcFirestore';
 
 const tabs = [
   { key: 'stats', label: 'Stats', icon: <BarChart3 size={16} /> },
   { key: 'rescues', label: 'Rescue Dispatches', icon: <ShieldAlert size={16} /> },
+  { key: 'adoptions', label: 'Pet Adoption', icon: <PawPrint size={16} /> },
   { key: 'activities', label: 'Activities', icon: <LayoutGrid size={16} /> },
   { key: 'queries', label: 'Queries & Reports', icon: <HelpCircle size={16} /> },
   { key: 'registrations', label: 'Event Registrations', icon: <UserCheck size={16} /> },
@@ -115,8 +128,10 @@ const AdminPanel = () => {
   const [tab, setTab] = useState('stats');
   const [apps, setApps] = useState([]);
   const [rescues, setRescues] = useState([]);
+  const [adoptionReqs, setAdoptionReqs] = useState([]);
   const prevPendingIdsRef = useRef(null);
   const prevPendingRescueIdsRef = useRef(null);
+  const prevPendingAdoptionIdsRef = useRef(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -160,9 +175,30 @@ const AdminPanel = () => {
       prevPendingRescueIdsRef.current = pendingIds;
     });
 
+    const unsubAdoptions = subscribeAllAdoptionRequests((list) => {
+      setAdoptionReqs(list);
+      const pendingIds = list
+        .filter((r) => (r.status || 'pending') === 'pending')
+        .map((r) => r.id);
+      if (prevPendingAdoptionIdsRef.current !== null) {
+        const newCount = pendingIds.filter(
+          (id) => !prevPendingAdoptionIdsRef.current.includes(id)
+        ).length;
+        if (newCount > 0) {
+          playChime();
+          toast({
+            title: '🐾 New Pet Adoption Request!',
+            description: 'A student submitted a pet adoption application. Check "Pet Adoption" to review.',
+          });
+        }
+      }
+      prevPendingAdoptionIdsRef.current = pendingIds;
+    });
+
     return () => {
       unsubApps();
       unsubRescues();
+      unsubAdoptions();
     };
   }, [user, toast]);
 
@@ -173,6 +209,9 @@ const AdminPanel = () => {
   const pendingAppsCount = apps.filter((a) => a.status === 'pending').length;
   const pendingRescuesCount = rescues.filter(
     (r) => (r.status || 'Pending Rescue') === 'Pending Rescue'
+  ).length;
+  const pendingAdoptionsCount = adoptionReqs.filter(
+    (r) => (r.status || 'pending') === 'pending'
   ).length;
 
   return (
@@ -215,13 +254,27 @@ const AdminPanel = () => {
           </div>
         )}
 
-        {pendingAppsCount > 0 && (
-          <div className="mb-6 p-4 bg-[#e89670]/10 border border-[#e89670]/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 animate-pulse">
+        {pendingAdoptionsCount > 0 && (
+          <div className="mb-4 p-4 bg-[#efe6cf] border border-[#e89670]/45 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
             <div className="flex items-center gap-3">
-              <span className="relative flex h-3 w-3 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#e89670] opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-[#e89670]"></span>
-              </span>
+              <PawPrint size={18} className="text-[#e89670] shrink-0" />
+              <div className="text-xs sm:text-sm text-[#1e3a2a] font-medium">
+                You have <strong className="text-[#c46f4a]">{pendingAdoptionsCount} new pet adoption request(s)</strong> awaiting coordinator review!
+              </div>
+            </div>
+            <button
+              onClick={() => setTab('adoptions')}
+              className="text-xs font-semibold uppercase tracking-wider text-[#1e3a2a] hover:underline self-start sm:self-auto shrink-0 cursor-pointer"
+            >
+              Review Adoptions →
+            </button>
+          </div>
+        )}
+
+        {pendingAppsCount > 0 && (
+          <div className="mb-6 p-4 bg-[#e89670]/10 border border-[#e89670]/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex rounded-full h-3 w-3 bg-[#e89670] shrink-0" />
               <div className="text-xs sm:text-sm text-[#1e3a2a] font-medium">
                 You have <strong className="text-[#e89670]">{pendingAppsCount} pending student application(s)</strong> waiting for your approval!
               </div>
@@ -242,7 +295,9 @@ const AdminPanel = () => {
                 ? pendingAppsCount
                 : t.key === 'rescues'
                   ? pendingRescuesCount
-                  : 0;
+                  : t.key === 'adoptions'
+                    ? pendingAdoptionsCount
+                    : 0;
             return (
               <button
                 key={t.key}
@@ -267,14 +322,24 @@ const AdminPanel = () => {
 
         {tab === 'stats' && <StatsEditor />}
         {tab === 'rescues' && <RescuesAdmin />}
+        {tab === 'adoptions' && (
+          <AdoptionsAdmin requests={adoptionReqs} onOpenEmailSetup={() => setTab('account')} />
+        )}
         {tab === 'activities' && <CollectionEditor coll="activities" fields={activityFields} />}
         {tab === 'queries' && <QueriesAdmin />}
-        {tab === 'registrations' && <EventRegistrationsAdmin />}
+        {tab === 'registrations' && <EventRegistrationsAdmin onOpenEmailSetup={() => setTab('account')} />}
         {tab === 'users' && <RegisteredStudentsAdmin />}
         {tab === 'gallery' && <CollectionEditor coll="gallery" fields={galleryFields} />}
         {tab === 'team' && <CollectionEditor coll="team" fields={teamFields} />}
         {tab === 'testimonials' && <CollectionEditor coll="testimonials" fields={testimonialFields} />}
-        {tab === 'events' && <CollectionEditor coll="events" fields={eventFields} />}
+        {tab === 'events' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-[#e8dfc4] border border-[#1e3a2a]/15 text-xs text-[#1e3a2a] leading-relaxed">
+              <strong>Automatic Night-Before Student Reminders:</strong> Registered students receive a <strong>one-time</strong> reminder on the night before their event (from 6:00 PM IST, e.g. Monday night for a Tuesday event). Set dates as <span className="font-mono">YYYY-MM-DD</span> or weekday names like <span className="font-mono">Tuesday</span>.
+            </div>
+            <CollectionEditor coll="events" fields={eventFields} />
+          </div>
+        )}
         {tab === 'awareness' && <CollectionEditor coll="awareness" fields={awarenessFields} />}
         {tab === 'announcements' && <CollectionEditor coll="announcements" fields={announcementFields} />}
         {tab === 'applications' && <ApplicationsList apps={apps} />}
@@ -332,6 +397,20 @@ const awarenessFields = [
   { k: 'thumbnail', l: 'Thumbnail Image (URL or Upload)', ph: '/assets/images/rescue_vet.png or upload image' },
   { k: 'duration', l: 'Duration', ph: '4 min' },
   { k: 'description', l: 'Description', ph: 'Brief explanation of what students will learn...', textarea: true },
+];
+const adoptionFields = [
+  { k: 'name', l: 'Pet Name', ph: 'Milo' },
+  { k: 'species', l: 'Species (Dog / Cat / Other)', ph: 'Dog' },
+  { k: 'breed', l: 'Breed / Type', ph: 'Indian Pariah (Indie)' },
+  { k: 'age', l: 'Age', ph: '5 Months' },
+  { k: 'gender', l: 'Gender', ph: 'Male / Female' },
+  { k: 'vaccinated', l: 'Vaccination Status', ph: 'Yes (DHPPi & Anti-Rabies)' },
+  { k: 'sterilized', l: 'Sterilization / Neuter Status', ph: 'Yes / Scheduled at 6 months' },
+  { k: 'status', l: 'Availability (Available / Pending Review / Adopted)', ph: 'Available' },
+  { k: 'location', l: 'Campus / Foster Location', ph: 'AWC Campus Foster Zone, PSG Tech' },
+  { k: 'image', l: 'Pet Photo (URL or Upload)', ph: 'Upload photo or paste URL' },
+  { k: 'temperament', l: 'Temperament & Personality', ph: 'Playful, gentle with students...', textarea: true },
+  { k: 'health_notes', l: 'Medical / Vet Notes', ph: 'Dewormed, vet-cleared...', textarea: true },
 ];
 
 const StatsEditor = () => {
@@ -439,11 +518,15 @@ const CollectionEditor = ({ coll, fields }) => {
         title:
           coll === 'awareness' && editing === 'new'
             ? 'Awareness video published & students notified!'
-            : 'Synced to all devices!',
+            : coll === 'adoptions' && editing === 'new'
+              ? 'Pet listed for adoption & students notified!'
+              : 'Synced to all devices!',
         description:
           coll === 'awareness' && editing === 'new'
             ? 'Live on the Awareness page, and student alerts + dashboard inbox notices have been sent.'
-            : `Updated ${coll} live across the website.`,
+            : coll === 'adoptions' && editing === 'new'
+              ? 'Live on the Pet Adoption page, and registered students have been notified via Gmail & Dashboard Inbox.'
+              : `Updated ${coll} live across the website.`,
       });
       cancel();
     } catch (e) {
@@ -476,6 +559,11 @@ const CollectionEditor = ({ coll, fields }) => {
       {coll === 'awareness' && (
         <div className="mb-4 p-3.5 rounded-2xl bg-[#efe6cf] border border-[#1e3a2a]/15 text-xs text-[#1e3a2a]/80">
           Publishing a new <strong>Awareness</strong> video adds it to the Awareness page immediately and automatically sends notifications to all registered students.
+        </div>
+      )}
+      {coll === 'adoptions' && (
+        <div className="mb-4 p-3.5 rounded-2xl bg-[#efe6cf] border border-[#1e3a2a]/15 text-xs text-[#1e3a2a]/80">
+          Posting a new <strong>Pet for Adoption</strong> publishes it immediately on the Adoption page and notifies all registered students via <strong>Gmail + Dashboard Inbox</strong>.
         </div>
       )}
       <div className="flex justify-between items-center mb-4">
@@ -523,16 +611,27 @@ const CollectionEditor = ({ coll, fields }) => {
       )}
 
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {items.map((it) => (
+        {items.map((it) => {
+          const thumbSrc = coll === 'adoptions' ? resolvePetImage(it) : it.image || it.thumbnail;
+          return (
           <div key={it.id} className="bg-[#efe6cf] rounded-2xl border border-[#1e3a2a]/10 p-5">
-            {(it.image || it.thumbnail) && (
-              <img src={it.image || it.thumbnail} alt="" className="w-full h-40 object-cover rounded-lg mb-3" />
+            {thumbSrc && (
+              <img src={thumbSrc} alt="" className="w-full h-40 object-cover rounded-lg mb-3" />
             )}
-            <div className="font-serif-display text-xl text-[#1e3a2a] truncate">
-              {it.title || it.name || it.caption || it.quote?.slice(0, 40)}
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-serif-display text-xl text-[#1e3a2a] truncate">
+                {it.title || it.name || it.caption || it.quote?.slice(0, 40)}
+              </div>
+              {coll === 'adoptions' && it.status && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#1e3a2a]/10 text-[#1e3a2a] shrink-0">
+                  {it.status}
+                </span>
+              )}
             </div>
             <div className="text-[12.5px] text-[#1e3a2a]/60 mt-1 line-clamp-2">
-              {it.description || it.body || it.role || it.dept || it.category}
+              {coll === 'adoptions'
+                ? `${it.species || 'Pet'} · ${it.age || 'Young'} · ${it.temperament || ''}`
+                : it.description || it.body || it.role || it.dept || it.category}
             </div>
 
             {deletingId === it.id ? (
@@ -568,7 +667,8 @@ const CollectionEditor = ({ coll, fields }) => {
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -1027,11 +1127,15 @@ const QueriesAdmin = () => {
   );
 };
 
-const EventRegistrationsAdmin = () => {
+const EventRegistrationsAdmin = ({ onOpenEmailSetup }) => {
   const [registrations, setRegistrations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterEvent, setFilterEvent] = useState('All');
   const [deletingId, setDeletingId] = useState(null);
+  const [remindingId, setRemindingId] = useState(null);
+  const [bulkMessage, setBulkMessage] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [emailStatus, setEmailStatus] = useState(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -1039,6 +1143,9 @@ const EventRegistrationsAdmin = () => {
       setRegistrations(rows);
       setLoading(false);
     });
+    getAdminEmailStatus()
+      .then((st) => setEmailStatus(st))
+      .catch(() => {});
     return () => unsub();
   }, []);
 
@@ -1072,6 +1179,68 @@ const EventRegistrationsAdmin = () => {
     }
   };
 
+  const handleRemindOne = async (reg) => {
+    setRemindingId(reg.id);
+    try {
+      const res = await sendRegistrationReminder(reg.id, bulkMessage.trim());
+      if (res.smtp_delivered) {
+        toast({
+          title: 'Reminder Sent to Gmail!',
+          description: `Real Gmail reminder delivered to ${res.to} (and saved to Dashboard Inbox).`,
+        });
+      } else {
+        toast({
+          title: res.smtp_configured ? 'Gmail Delivery Failed — Saved to Inbox' : 'Saved to Website Inbox Only',
+          description:
+            res.smtp_error ||
+            `Saved to ${reg.name}'s website Inbox. Connect Club Gmail in Email & Password to send directly to ${reg.email}.`,
+          variant: res.smtp_configured ? 'destructive' : 'default',
+        });
+      }
+    } catch (err) {
+      toast({
+        title: 'Reminder failed',
+        description: err?.message || 'Could not send reminder.',
+        variant: 'destructive',
+      });
+    } finally {
+      setRemindingId(null);
+    }
+  };
+
+  const handleBulkRemind = async () => {
+    setBulkBusy(true);
+    try {
+      const res = await sendEventBulkReminder({
+        event_title: filterEvent,
+        message: bulkMessage.trim(),
+      });
+      if (res.emails_delivered > 0) {
+        toast({
+          title: `Sent ${res.emails_delivered} Gmail Reminder(s)!`,
+          description: `Real Gmail reminders emailed to ${res.emails_delivered}/${res.total} confirmed student(s).`,
+        });
+      } else {
+        toast({
+          title: res.smtp_configured ? 'Gmail Delivery Issue — Saved to Inbox' : `Saved ${res.total} Website Inbox Reminder(s)`,
+          description:
+            res.smtp_error ||
+            'Saved in students’ Website Dashboard Inbox. Connect Club Gmail in Email & Password to deliver to real Gmail.',
+          variant: res.smtp_configured ? 'destructive' : 'default',
+        });
+      }
+      setBulkMessage('');
+    } catch (err) {
+      toast({
+        title: 'Could not send reminders',
+        description: err?.message || 'Try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const uniqueEvents = Array.from(new Set(registrations.map((r) => r.event_title)));
 
   const filtered =
@@ -1079,29 +1248,105 @@ const EventRegistrationsAdmin = () => {
       ? registrations
       : registrations.filter((r) => r.event_title === filterEvent);
 
+  const confirmedFilteredCount = filtered.filter((r) => r.status !== 'cancelled').length;
+  const isReminded = (r) =>
+    Boolean(r?.reminder_sent_at || r?.auto_reminder_sent_at || (Number(r?.reminder_count) || 0) > 0);
+  const pendingReminderCount = filtered.filter(
+    (r) => r.status !== 'cancelled' && !isReminded(r)
+  ).length;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#efe6cf] p-6 rounded-2xl border border-[#1e3a2a]/10">
-        <div>
-          <h2 className="font-serif-display text-2xl text-[#1e3a2a]">Event-Specific Registrations</h2>
-          <p className="text-xs text-[#1e3a2a]/70 mt-1">
-            Review student registrations with their tailored answers for each event or drive.
-          </p>
+      {emailStatus && !emailStatus.configured && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-amber-950 leading-relaxed">
+            <strong>Club Gmail is not connected yet:</strong> Reminders right now appear only inside the website Dashboard Inbox. Connect your Gmail + 16-char Google App Password to deliver reminders directly to students&apos; real Gmail inboxes.
+          </div>
+          {onOpenEmailSetup && (
+            <button
+              type="button"
+              onClick={onOpenEmailSetup}
+              className="px-4 py-2 rounded-full bg-[#1e3a2a] text-[#efe6cf] text-xs font-semibold hover:bg-[#284d3a] transition-colors shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              Connect Gmail Now →
+            </button>
+          )}
         </div>
-        <div>
-          <select
-            value={filterEvent}
-            onChange={(e) => setFilterEvent(e.target.value)}
-            className="px-3.5 py-2 rounded-xl bg-white/80 border border-[#1e3a2a]/20 text-xs font-medium text-[#1e3a2a] focus:outline-none"
-          >
-            <option value="All">All Events ({registrations.length})</option>
-            {uniqueEvents.map((ev) => (
-              <option key={ev} value={ev}>
-                {ev}
-              </option>
-            ))}
-          </select>
+      )}
+
+      {emailStatus?.configured && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Real Gmail Delivery Active:</strong> Reminders email directly from{' '}
+            <span className="font-mono font-semibold">{emailStatus.senderEmail}</span>
+          </span>
+          {onOpenEmailSetup && (
+            <button
+              type="button"
+              onClick={onOpenEmailSetup}
+              className="text-[11px] font-semibold underline hover:text-emerald-700 cursor-pointer"
+            >
+              Manage Gmail Settings
+            </button>
+          )}
         </div>
+      )}
+
+      <div className="bg-[#efe6cf] p-6 rounded-2xl border border-[#1e3a2a]/10 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="font-serif-display text-2xl text-[#1e3a2a]">Event-Specific Registrations</h2>
+            <p className="text-xs text-[#1e3a2a]/70 mt-1">
+              One-time reminders go automatically on the night before the event (from 6:00 PM IST), strictly to confirmed registered students.
+            </p>
+          </div>
+          <div>
+            <select
+              value={filterEvent}
+              onChange={(e) => setFilterEvent(e.target.value)}
+              className="px-3.5 py-2 rounded-xl bg-white/80 border border-[#1e3a2a]/20 text-xs font-medium text-[#1e3a2a] focus:outline-none"
+            >
+              <option value="All">All Events ({registrations.length})</option>
+              {uniqueEvents.map((ev) => (
+                <option key={ev} value={ev}>
+                  {ev}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Bulk Gmail Event Reminder Bar */}
+        {confirmedFilteredCount > 0 && (
+          <div className="pt-4 border-t border-[#1e3a2a]/10 flex flex-col md:flex-row gap-3 items-stretch md:items-center">
+            <input
+              type="text"
+              maxLength={400}
+              value={bulkMessage}
+              onChange={(e) => setBulkMessage(e.target.value)}
+              disabled={pendingReminderCount === 0}
+              placeholder={
+                pendingReminderCount === 0
+                  ? 'All registered students have already received their 1-time reminder'
+                  : 'Optional reminder note (e.g. Report at Main Block Gate by 5:50 AM with College ID)…'
+              }
+              className="flex-1 h-10 px-3.5 rounded-xl bg-white/90 border border-[#1e3a2a]/20 text-xs text-[#1e3a2a] disabled:opacity-60 focus:outline-none focus:ring-1 focus:ring-[#1e3a2a]"
+            />
+            <button
+              type="button"
+              disabled={bulkBusy || pendingReminderCount === 0}
+              onClick={handleBulkRemind}
+              className="inline-flex items-center justify-center gap-2 px-5 h-10 rounded-full bg-[#1e3a2a] hover:bg-[#284d3a] disabled:opacity-55 text-[#efe6cf] text-xs font-semibold transition-colors shrink-0 cursor-pointer"
+            >
+              <Bell size={14} />
+              {bulkBusy
+                ? 'Sending Reminders…'
+                : pendingReminderCount === 0
+                  ? '✓ One-Time Reminder Sent to All'
+                  : `Send 1-Time Reminder (${pendingReminderCount} Student${pendingReminderCount > 1 ? 's' : ''})`}
+            </button>
+          </div>
+        )}
       </div>
 
       {loading && <div className="text-center py-10 text-xs text-[#1e3a2a]/50">Loading registrations…</div>}
@@ -1124,7 +1369,28 @@ const EventRegistrationsAdmin = () => {
                   <span className="font-mono font-semibold">{reg.register_no || '—'}</span>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {reg.status !== 'cancelled' && (
+                  isReminded(reg) ? (
+                    <span
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-900 border border-emerald-200"
+                      title="One-time reminder already delivered"
+                    >
+                      <CheckCircle2 size={13} /> Reminder Sent (1/1)
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={remindingId === reg.id}
+                      onClick={() => handleRemindOne(reg)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#e89670] hover:bg-[#d8825c] disabled:opacity-60 text-[#1e3a2a] transition-colors cursor-pointer"
+                      title="Send 1-time reminder to this registered student"
+                    >
+                      <Bell size={13} />
+                      {remindingId === reg.id ? 'Sending…' : 'Send Reminder'}
+                    </button>
+                  )
+                )}
                 <select
                   value={reg.status || 'confirmed'}
                   onChange={(e) => handleStatusChange(reg, e.target.value)}
@@ -1170,6 +1436,20 @@ const EventRegistrationsAdmin = () => {
               <div>
                 <strong>Registered:</strong>{' '}
                 {reg.created_at ? new Date(reg.created_at).toLocaleDateString() : 'Recent'}
+                {reg.confirmation_smtp ? (
+                  <span className="ml-2 inline-block px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-semibold">
+                    ✓ Emailed to Gmail
+                  </span>
+                ) : (
+                  <span className="ml-2 inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-semibold" title={reg.confirmation_smtp_error || 'Saved in Dashboard Inbox'}>
+                    Inbox Only
+                  </span>
+                )}
+                {reg.reminder_sent_at && (
+                  <span className="ml-2 inline-block px-2 py-0.5 rounded-full bg-[#1e3a2a]/10 text-[#1e3a2a] text-[10px] font-semibold">
+                    Reminded {new Date(reg.reminder_sent_at).toLocaleDateString()}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1378,23 +1658,97 @@ const AdminAccountSettings = ({ user }) => {
   const [passError, setPassError] = useState('');
   const [passSuccess, setPassSuccess] = useState('');
 
-  // Real SMTP Email Delivery status & test state
+  // Real Gmail / SMTP Delivery status, direct setup & test state
   const [smtpStatus, setSmtpStatus] = useState(null);
-  const [testRecipient, setTestRecipient] = useState(user?.email || '');
+  const [senderGmail, setSenderGmail] = useState('');
+  const [appPassword, setAppPassword] = useState('');
+  const [showAppPass, setShowAppPass] = useState(false);
+  const [showAdvancedSmtp, setShowAdvancedSmtp] = useState(false);
+  const [smtpHost, setSmtpHost] = useState('smtp.gmail.com');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [testRecipient, setTestRecipient] = useState('');
+  const [connectBusy, setConnectBusy] = useState(false);
+  const [connectResult, setConnectResult] = useState(null);
   const [testBusy, setTestBusy] = useState(false);
   const [testResult, setTestResult] = useState(null);
 
   useEffect(() => {
     let active = true;
-    apiFetch('/admin/email-status')
+    getAdminEmailStatus()
       .then((res) => {
-        if (active) setSmtpStatus(res);
+        if (!active) return;
+        setSmtpStatus(res);
+        if (res.senderEmail) {
+          setSenderGmail(res.senderEmail);
+          setTestRecipient((prev) => prev || res.senderEmail);
+        }
+        if (res.host) setSmtpHost(res.host);
+        if (res.port) setSmtpPort(String(res.port));
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
+
+  const handleConnectGmail = async (e) => {
+    e.preventDefault();
+    setConnectResult(null);
+    setConnectBusy(true);
+    try {
+      const res = await saveAdminEmailSettings({
+        smtp_user: senderGmail.trim(),
+        smtp_pass: appPassword.trim(),
+        smtp_host: smtpHost.trim() || 'smtp.gmail.com',
+        smtp_port: Number(smtpPort) || 465,
+        test_to: (testRecipient || senderGmail).trim(),
+      });
+      setSmtpStatus({
+        configured: true,
+        source: res.source,
+        host: res.host,
+        port: res.port,
+        secure: res.port === 465,
+        senderEmail: res.senderEmail,
+        updatedAt: res.updatedAt,
+      });
+      setAppPassword('');
+      setConnectResult({
+        ok: true,
+        message: `Connected ${res.senderEmail}! Live verification email sent to ${res.testedTo}.`,
+      });
+      toast({
+        title: 'Club Gmail Connected & Verified!',
+        description: `Test email sent to ${res.testedTo}. Event reminders and alerts will now go directly to student Gmail.`,
+      });
+    } catch (err) {
+      setConnectResult({
+        ok: false,
+        message: err?.message || 'Could not connect Gmail SMTP.',
+      });
+    } finally {
+      setConnectBusy(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    setConnectBusy(true);
+    setConnectResult(null);
+    try {
+      const res = await disconnectAdminEmailSettings();
+      setSmtpStatus(res);
+      setAppPassword('');
+      toast({ title: 'Disconnected saved Club Gmail settings.' });
+    } catch (err) {
+      toast({
+        title: 'Error',
+        description: err?.message || 'Could not clear settings.',
+        variant: 'destructive',
+      });
+    } finally {
+      setConnectBusy(false);
+    }
+  };
 
   const handleSendTestEmail = async (e) => {
     e.preventDefault();
@@ -1403,11 +1757,11 @@ const AdminAccountSettings = ({ user }) => {
     try {
       const res = await apiFetch('/admin/email-test', {
         method: 'POST',
-        body: JSON.stringify({ to_email: testRecipient }),
+        body: JSON.stringify({ to_email: testRecipient || senderGmail || user?.email }),
       });
       setTestResult({
         ok: true,
-        message: `Real test email delivered to ${res.to}! Check the inbox (and Spam/Promotions folder).`,
+        message: `Real test email delivered to ${res.to}! Check the Gmail inbox (and Spam/Promotions folder).`,
       });
       toast({
         title: 'Test Email Delivered!',
@@ -1642,7 +1996,7 @@ const AdminAccountSettings = ({ user }) => {
         </button>
       </form>
 
-      {/* Real Student Email Delivery (SMTP) */}
+      {/* Real Gmail Delivery Setup (Direct Admin Config — No Secrets or Firebase Needed) */}
       <div className="md:col-span-2 bg-[#efe6cf] rounded-2xl border border-[#1e3a2a]/15 p-6 space-y-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1650,9 +2004,9 @@ const AdminAccountSettings = ({ user }) => {
               <Send size={17} />
             </div>
             <div>
-              <h2 className="font-serif-display text-xl text-[#1e3a2a]">Real Student Email Delivery (SMTP)</h2>
+              <h2 className="font-serif-display text-xl text-[#1e3a2a]">Real Gmail Delivery (Student Inbox + Gmail)</h2>
               <p className="text-xs text-[#1e3a2a]/65">
-                Automatically emails students on Sign Up, Event Registration, Applications, Rescues, Queries, Awareness Videos & Password Resets.
+                Connect your Gmail once here to send real emails on Event Registrations, Reminders, Sign Up, Password Resets & Approvals.
               </p>
             </div>
           </div>
@@ -1665,52 +2019,140 @@ const AdminAccountSettings = ({ user }) => {
               }`}
             >
               {smtpStatus.configured
-                ? `Active · ${smtpStatus.senderEmail}`
-                : 'Setup Needed · Inbox Only'}
+                ? `Connected · ${smtpStatus.senderEmail}`
+                : 'Not Connected Yet · Website Inbox Only'}
             </span>
           )}
         </div>
 
         <div className="grid md:grid-cols-2 gap-4">
-          <div className="bg-white/75 rounded-xl border border-[#1e3a2a]/10 p-4 text-xs text-[#1e3a2a]/85 space-y-2">
-            <div className="font-semibold text-[#1e3a2a]">How to enable real Gmail delivery (2 Secrets):</div>
-            <ol className="list-decimal pl-4 space-y-1.5 leading-relaxed">
-              <li>
-                Enable 2-Step Verification on your Gmail account and create a 16-character{' '}
-                <strong>Google App Password</strong> (<span className="font-mono">myaccount.google.com/apppasswords</span>).
-              </li>
-              <li>
-                Open <strong>Settings → Secrets</strong> in AI Studio and add:
-                <div className="mt-1 font-mono text-[11px] bg-[#1e3a2a]/5 p-2 rounded-lg space-y-0.5">
-                  <div>SMTP_USER = yourclub@gmail.com</div>
-                  <div>SMTP_PASS = your-16-char-app-password</div>
-                </div>
-              </li>
-              <li>
-                Defaults automatically to Gmail (<span className="font-mono">smtp.gmail.com:465</span>). For college/custom SMTP, also add <span className="font-mono">SMTP_HOST</span> and <span className="font-mono">SMTP_PORT</span>.
-              </li>
-            </ol>
-          </div>
+          <form onSubmit={handleConnectGmail} className="bg-white/80 rounded-xl border border-[#1e3a2a]/15 p-4 space-y-3">
+            <div className="font-semibold text-xs text-[#1e3a2a]">1. Connect Club / Personal Gmail</div>
 
-          <form onSubmit={handleSendTestEmail} className="bg-white/75 rounded-xl border border-[#1e3a2a]/10 p-4 space-y-3 flex flex-col justify-between">
-            <div className="space-y-2">
-              <div className="font-semibold text-xs text-[#1e3a2a]">Verify Real Email Delivery</div>
-              <p className="text-[11px] text-[#1e3a2a]/65">
-                Send a live test email to confirm your SMTP credentials deliver directly to student inboxes.
-              </p>
+            <div>
+              <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[#1e3a2a]/70 mb-1">
+                Sender Gmail Address *
+              </label>
               <input
                 required
                 type="email"
-                placeholder="recipient@gmail.com"
-                value={testRecipient}
-                onChange={(e) => setTestRecipient(e.target.value)}
+                placeholder="yourclub@gmail.com"
+                value={senderGmail}
+                onChange={(e) => setSenderGmail(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl bg-white border border-[#1e3a2a]/20 text-sm text-[#1e3a2a] focus:outline-none focus:ring-1 focus:ring-[#1e3a2a]"
               />
             </div>
 
+            <div>
+              <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[#1e3a2a]/70 mb-1">
+                16-Character Google App Password {smtpStatus?.configured ? '(leave blank to keep current)' : '*'}
+              </label>
+              <div className="relative">
+                <input
+                  required={!smtpStatus?.configured}
+                  type={showAppPass ? 'text' : 'password'}
+                  placeholder="abcd efgh ijkl mnop"
+                  value={appPassword}
+                  onChange={(e) => setAppPassword(e.target.value)}
+                  className="w-full h-10 pl-3 pr-10 rounded-xl bg-white border border-[#1e3a2a]/20 text-sm text-[#1e3a2a] focus:outline-none focus:ring-1 focus:ring-[#1e3a2a]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAppPass((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#1e3a2a]/50 hover:text-[#1e3a2a] cursor-pointer"
+                  aria-label="Toggle App Password visibility"
+                >
+                  {showAppPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvancedSmtp((v) => !v)}
+              className="text-[11px] font-semibold text-[#1e3a2a]/65 hover:text-[#1e3a2a] underline cursor-pointer"
+            >
+              {showAdvancedSmtp ? 'Hide custom SMTP host/port' : 'Using college/custom SMTP? Show host & port'}
+            </button>
+
+            {showAdvancedSmtp && (
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <input
+                    type="text"
+                    placeholder="smtp.gmail.com"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg bg-white border border-[#1e3a2a]/20 text-xs text-[#1e3a2a]"
+                  />
+                </div>
+                <input
+                  type="number"
+                  placeholder="465"
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(e.target.value)}
+                  className="w-full h-9 px-2.5 rounded-lg bg-white border border-[#1e3a2a]/20 text-xs text-[#1e3a2a]"
+                />
+              </div>
+            )}
+
+            {connectResult && (
+              <div
+                className={`p-3 rounded-xl text-xs border leading-relaxed ${
+                  connectResult.ok
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-red-100/80 border-red-300 text-red-800'
+                }`}
+              >
+                {connectResult.message}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={connectBusy}
+                className="flex-1 inline-flex items-center justify-center gap-2 bg-[#1e3a2a] hover:bg-[#284d3a] disabled:opacity-60 text-[#efe6cf] px-4 py-2.5 rounded-full text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <CheckCircle2 size={14} /> {connectBusy ? 'Verifying & Sending Test…' : 'Verify & Connect Gmail'}
+              </button>
+              {smtpStatus?.source === 'admin_panel' && (
+                <button
+                  type="button"
+                  disabled={connectBusy}
+                  onClick={handleDisconnectGmail}
+                  className="px-3.5 py-2.5 rounded-full border border-red-300 text-red-700 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                >
+                  Disconnect
+                </button>
+              )}
+            </div>
+          </form>
+
+          <form onSubmit={handleSendTestEmail} className="bg-white/80 rounded-xl border border-[#1e3a2a]/15 p-4 space-y-3 flex flex-col justify-between">
+            <div className="space-y-2.5">
+              <div className="font-semibold text-xs text-[#1e3a2a]">2. Send a Live Test Email to Your Gmail</div>
+              <div>
+                <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[#1e3a2a]/70 mb-1">
+                  Recipient Gmail Address *
+                </label>
+                <input
+                  required
+                  type="email"
+                  placeholder="rajamadhangi764@gmail.com"
+                  value={testRecipient}
+                  onChange={(e) => setTestRecipient(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-white border border-[#1e3a2a]/20 text-sm text-[#1e3a2a] focus:outline-none focus:ring-1 focus:ring-[#1e3a2a]"
+                />
+              </div>
+              <div className="text-[11px] text-[#1e3a2a]/65">
+                Tip: Make sure any students registering on the Events page enter their real <span className="font-mono">@gmail.com</span> address so their confirmation and reminder arrive in Gmail.
+              </div>
+            </div>
+
             {testResult && (
               <div
-                className={`p-3 rounded-xl text-xs border ${
+                className={`p-3 rounded-xl text-xs border leading-relaxed ${
                   testResult.ok
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                     : 'bg-red-100/80 border-red-300 text-red-800'
@@ -1723,9 +2165,9 @@ const AdminAccountSettings = ({ user }) => {
             <button
               type="submit"
               disabled={testBusy}
-              className="w-full inline-flex items-center justify-center gap-2 bg-[#1e3a2a] hover:bg-[#284d3a] disabled:opacity-60 text-[#efe6cf] px-4 py-2.5 rounded-full text-xs font-semibold transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 bg-[#e89670] hover:bg-[#d8825c] disabled:opacity-60 text-[#1e3a2a] px-4 py-2.5 rounded-full text-xs font-semibold transition-colors cursor-pointer"
             >
-              <Send size={13} /> {testBusy ? 'Sending Test Email…' : 'Send Test Email'}
+              <Send size={13} /> {testBusy ? 'Sending Test Email…' : 'Send Test Email to Gmail'}
             </button>
           </form>
         </div>
@@ -1988,4 +2430,300 @@ const RescuesAdmin = () => {
   );
 };
 
+const AdoptionsAdmin = ({ requests, onOpenEmailSetup }) => {
+  const [subTab, setSubTab] = useState('requests');
+  const [replies, setReplies] = useState({});
+  const [busyId, setBusyId] = useState(null);
+  const [remindingId, setRemindingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [emailStatus, setEmailStatus] = useState(null);
+  const { toast } = useToast();
+
+  useEffect(() => {
+    getAdminEmailStatus().then(setEmailStatus).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setReplies((prev) => {
+      const next = { ...prev };
+      requests.forEach((r) => {
+        if (next[r.id] === undefined) next[r.id] = r.admin_reply || '';
+      });
+      return next;
+    });
+  }, [requests]);
+
+  const handleStatusUpdate = async (reqItem, status) => {
+    setBusyId(reqItem.id);
+    try {
+      const reply = replies[reqItem.id] ?? reqItem.admin_reply ?? '';
+      const res = await updateAdoptionRequestStatus(reqItem.id, status, reply);
+      if (res.smtp_delivered) {
+        toast({
+          title: `Adoption ${status.replace(/_/g, ' ')} & Gmail Sent!`,
+          description: `Update delivered to ${reqItem.email} and student's Dashboard Inbox.`,
+        });
+      } else {
+        toast({
+          title: `Adoption marked ${status.replace(/_/g, ' ')}`,
+          description:
+            res.smtp_error ||
+            `Saved to ${reqItem.applicant_name}'s Dashboard Inbox. Connect Club Gmail in Email & Password to email directly.`,
+          variant: res.smtp_configured ? 'destructive' : 'default',
+        });
+      }
+    } catch (err) {
+      toast({
+        title: 'Update failed',
+        description: err?.message || 'Could not update adoption request.',
+        variant: 'destructive',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRemind = async (reqItem) => {
+    setRemindingId(reqItem.id);
+    try {
+      const res = await sendAdoptionRequestReminder(
+        reqItem.id,
+        replies[reqItem.id] || ''
+      );
+      toast({
+        title: res.smtp_delivered ? 'Adoption Reminder Emailed!' : 'Saved Reminder to Dashboard Inbox',
+        description: res.smtp_delivered
+          ? `Delivered directly to ${res.to}.`
+          : res.smtp_error || 'Connect Club Gmail in Email & Password to send directly to Gmail.',
+        variant: res.smtp_configured && !res.smtp_delivered ? 'destructive' : 'default',
+      });
+    } catch (err) {
+      toast({
+        title: 'Reminder failed',
+        description: err?.message || 'Could not send adoption reminder.',
+        variant: 'destructive',
+      });
+    } finally {
+      setRemindingId(null);
+    }
+  };
+
+  const handleDeleteReq = async (id) => {
+    try {
+      await deleteAdoptionRequest(id);
+      toast({ title: 'Adoption request removed' });
+      setDeletingId(null);
+    } catch (err) {
+      toast({
+        title: 'Delete failed',
+        description: err?.message || 'Try again',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {emailStatus && !emailStatus.configured && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-amber-950 leading-relaxed">
+            <strong>Club Gmail is not connected yet:</strong> Pet adoption alerts &amp; meetup notifications save to Dashboard Inbox until you connect Gmail + 16-char Google App Password.
+          </div>
+          {onOpenEmailSetup && (
+            <button
+              type="button"
+              onClick={onOpenEmailSetup}
+              className="px-4 py-2 rounded-full bg-[#1e3a2a] text-[#efe6cf] text-xs font-semibold hover:bg-[#284d3a] shrink-0 cursor-pointer self-start sm:self-auto"
+            >
+              Connect Gmail Now →
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#efe6cf] p-5 rounded-2xl border border-[#1e3a2a]/10">
+        <div>
+          <h2 className="font-serif-display text-2xl text-[#1e3a2a]">Pet Adoption Desk</h2>
+          <p className="text-xs text-[#1e3a2a]/70 mt-1">
+            Review student adoption applications with Gmail notifications, or post new rescued pets for adoption.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSubTab('requests')}
+            className={`px-4 py-2 rounded-full text-xs font-semibold border cursor-pointer ${
+              subTab === 'requests'
+                ? 'bg-[#1e3a2a] text-[#efe6cf] border-[#1e3a2a]'
+                : 'bg-white text-[#1e3a2a] border-[#1e3a2a]/20'
+            }`}
+          >
+            Adoption Requests ({requests.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('pets')}
+            className={`px-4 py-2 rounded-full text-xs font-semibold border cursor-pointer ${
+              subTab === 'pets'
+                ? 'bg-[#1e3a2a] text-[#efe6cf] border-[#1e3a2a]'
+                : 'bg-white text-[#1e3a2a] border-[#1e3a2a]/20'
+            }`}
+          >
+            Manage Adoptable Pets
+          </button>
+        </div>
+      </div>
+
+      {subTab === 'pets' ? (
+        <CollectionEditor coll="adoptions" fields={adoptionFields} />
+      ) : requests.length === 0 ? (
+        <div className="text-center py-12 bg-[#efe6cf]/50 rounded-2xl border border-[#1e3a2a]/10 text-sm text-[#1e3a2a]/65">
+          No adoption applications submitted yet. Students can apply from the Adoption page.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {requests.map((reqItem) => {
+            const busy = busyId === reqItem.id;
+            return (
+              <div
+                key={reqItem.id}
+                className="bg-[#efe6cf] rounded-2xl border border-[#1e3a2a]/15 p-5 sm:p-6 space-y-4 shadow-sm"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#1e3a2a]/10 pb-3">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#e89670]">
+                      Pet: {reqItem.pet_name} ({reqItem.pet_species})
+                    </div>
+                    <h3 className="font-serif-display text-xl text-[#1e3a2a] mt-0.5">
+                      {reqItem.applicant_name}
+                    </h3>
+                    <div className="text-xs text-[#1e3a2a]/70">
+                      {reqItem.department} · {reqItem.year} · Roll No:{' '}
+                      <span className="font-mono font-semibold">{reqItem.register_no}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`px-3 py-1 rounded-full text-[11px] font-semibold uppercase ${
+                        reqItem.status === 'approved'
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : reqItem.status === 'meetup_scheduled'
+                            ? 'bg-blue-100 text-blue-900'
+                            : reqItem.status === 'rejected'
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {String(reqItem.status || 'pending').replace(/_/g, ' ')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={remindingId === reqItem.id}
+                      onClick={() => handleRemind(reqItem)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#e89670] hover:bg-[#d8825c] text-[#1e3a2a] cursor-pointer"
+                    >
+                      <Bell size={12} /> {remindingId === reqItem.id ? 'Sending…' : 'Send Reminder'}
+                    </button>
+                    {deletingId === reqItem.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => handleDeleteReq(reqItem.id)}
+                          className="px-2.5 py-1 bg-red-600 text-white rounded-full text-[11px] font-semibold cursor-pointer"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          onClick={() => setDeletingId(null)}
+                          className="px-2 py-1 bg-white border border-[#1e3a2a]/20 rounded-full text-[11px] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => setDeletingId(reqItem.id)}
+                        className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                        title="Delete adoption request"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-white/60 p-3.5 rounded-xl border border-[#1e3a2a]/10 text-[#1e3a2a]">
+                  <div>
+                    <strong>Email:</strong> {reqItem.email}
+                  </div>
+                  <div>
+                    <strong>Phone:</strong> {reqItem.phone}
+                  </div>
+                  <div>
+                    <strong>Setup:</strong> {reqItem.residence_type}
+                  </div>
+                  <div>
+                    <strong>Consent:</strong> {reqItem.family_consent}
+                  </div>
+                  <div>
+                    <strong>Preferred Meetup:</strong> {reqItem.preferred_meetup_date || 'Flexible'}
+                  </div>
+                  <div>
+                    <strong>Experience:</strong> {reqItem.pet_experience || '—'}
+                  </div>
+                </div>
+
+                <div className="text-xs text-[#1e3a2a]/85 bg-[#e8dfc4]/60 p-3.5 rounded-xl border border-[#1e3a2a]/10">
+                  <strong>Care Plan:</strong> {reqItem.reason}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#1e3a2a]/70">
+                    Meetup Date / Coordinator Note (Sent to Student Gmail &amp; Dashboard):
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={replies[reqItem.id] || ''}
+                    onChange={(e) =>
+                      setReplies((prev) => ({ ...prev, [reqItem.id]: e.target.value }))
+                    }
+                    placeholder="e.g. Meet us at South Gate Care Zone this Saturday at 10:30 AM to meet Milo..."
+                    className="w-full p-3 rounded-xl bg-white border border-[#1e3a2a]/20 text-xs text-[#1e3a2a]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleStatusUpdate(reqItem, 'meetup_scheduled')}
+                      className="px-4 py-1.5 rounded-full text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white cursor-pointer disabled:opacity-60"
+                    >
+                      {busy ? 'Saving…' : 'Schedule Meetup & Email'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleStatusUpdate(reqItem, 'approved')}
+                      className="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#1e3a2a] hover:bg-[#284d3a] text-[#efe6cf] cursor-pointer disabled:opacity-60"
+                    >
+                      Approve &amp; Mark Adopted
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleStatusUpdate(reqItem, 'rejected')}
+                      className="px-4 py-1.5 rounded-full text-xs font-semibold border border-red-300 text-red-700 hover:bg-red-50 cursor-pointer disabled:opacity-60"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export default AdminPanel;
+
