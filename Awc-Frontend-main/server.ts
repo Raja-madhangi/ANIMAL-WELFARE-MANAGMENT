@@ -1287,7 +1287,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
   const existingResets = await readTable<PasswordResetRecord[]>("password_resets", []);
   const remaining = existingResets.filter(
     (r) =>
-      r.email.toLowerCase() !== email &&
+      String(r.email || "").toLowerCase() !== email &&
       new Date(r.expiresAt).getTime() > now
   );
   const newReset: PasswordResetRecord = {
@@ -1361,7 +1361,7 @@ app.post("/api/auth/reset-password/confirm", async (req, res) => {
   if (Date.now() > new Date(rec.expiresAt).getTime()) {
     await writeTable(
       "password_resets",
-      resets.filter((r) => r.email.toLowerCase() !== email)
+      resets.filter((r) => String(r.email || "").toLowerCase() !== email)
     );
     res.status(400).json({ detail: "Verification code expired. Please request a new code." });
     return;
@@ -1370,7 +1370,7 @@ app.post("/api/auth/reset-password/confirm", async (req, res) => {
   if (rec.attempts >= 5) {
     await writeTable(
       "password_resets",
-      resets.filter((r) => r.email.toLowerCase() !== email)
+      resets.filter((r) => String(r.email || "").toLowerCase() !== email)
     );
     res.status(400).json({ detail: "Too many incorrect attempts. Please request a new verification code." });
     return;
@@ -1391,7 +1391,7 @@ app.post("/api/auth/reset-password/confirm", async (req, res) => {
   });
   await writeTable(
     "password_resets",
-    resets.filter((r) => r.email.toLowerCase() !== email)
+    resets.filter((r) => String(r.email || "").toLowerCase() !== email)
   );
 
   if (!updatedUser) {
@@ -4714,3 +4714,4 @@ async function startServer() {
 }
 
 startServer();
+
