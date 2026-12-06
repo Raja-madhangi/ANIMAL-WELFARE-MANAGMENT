@@ -1,21 +1,20 @@
-import dns from "node:dns";
-dns.setServers(["8.8.8.8", "8.8.4.4"]);
+import { setServers } from "node:dns";
+setServers(["8.8.8.8", "8.8.4.4"]);
 import "dotenv/config";
-console.log("DB NAME FROM ENV:", process.env.MONGODB_DB_NAME);
 import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
+import nodemailer from "nodemailer";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { MongoClient, type Db } from "mongodb";
-
 
 const app = express();
 app.set("trust proxy", 1);
 const PORT = 3000;
 
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json({ limit: "8mb" }));
 
 app.use("/api", (req, res, next) => {
   if (req.path !== "/stream") {
@@ -52,6 +51,8 @@ const COOKIE_NAME = "awc_session";
 
 const ALLOWED_CMS_COLLECTIONS = new Set([
   "activities",
+  "awareness",
+  "adoptions",
   "gallery",
   "team",
   "testimonials",
@@ -59,7 +60,7 @@ const ALLOWED_CMS_COLLECTIONS = new Set([
   "announcements",
 ]);
 
-const SINGLETON_TABLES = new Set(["stats", "admin_auth"]);
+const SINGLETON_TABLES = new Set(["stats", "admin_auth", "email_settings"]);
 const DESC_SORTED_TABLES = new Set([
   "users",
   "applications",
@@ -67,6 +68,9 @@ const DESC_SORTED_TABLES = new Set([
   "event_registrations",
   "rescues",
   "emails",
+  "awareness",
+  "adoptions",
+  "adoption_requests",
 ]);
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -416,37 +420,24 @@ function cleanStr(v: unknown, max: number): string {
   return String(v ?? "").trim().slice(0, max);
 }
 
-const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
-
-// --- EMAIL SENDER (Brevo HTTP API — works on Render free plan, no SMTP ports needed) ---
-async function sendMail(to: string, subject: string, text: string): Promise<boolean> {
-  const brevoKey = (process.env.BREVO_API_KEY || "").trim();
-  const from = (process.env.MAIL_FROM || "").trim();
-  if (!brevoKey || !from) {
-    console.error("[MAIL] BREVO_API_KEY or MAIL_FROM is not set on the server.");
-    return false;
+function sanitizeMediaUrl(v: unknown, allowDataImage = false, max = 1500000): string {
+  const s = cleanStr(v, max);
+  if (!s) return "";
+  if (allowDataImage && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) {
+    return s;
+  }
+  if (s.startsWith("/") && !s.startsWith("//")) {
+    return s;
   }
   try {
-    const r = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: { "api-key": brevoKey, "Content-Type": "application/json", accept: "application/json" },
-      body: JSON.stringify({
-        sender: { name: "AWC PSG Tech", email: from },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
-      }),
-    });
-    if (!r.ok) {
-      console.error("[MAIL] Brevo failed:", r.status, await r.text());
-      return false;
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
     }
-    console.log("[MAIL] sent to", to);
-    return true;
-  } catch (e: any) {
-    console.error("[MAIL] Brevo error:", e?.message || e);
-    return false;
+  } catch {
+    // Reject malformed or dangerous schemes (e.g. javascript:, data:text/html)
   }
+  return "";
 }
 
 // --- DEFAULT SEED DATA ---
@@ -585,7 +576,7 @@ const defaultTestimonials = [
     quote:
       "Being part of AWC taught me what it means to show up — quietly, consistently, at 6 a.m. for someone who can’t thank you.",
     name: "Rahul M.",
-    role: "Core , Batch of 2024",
+    role: "Core Volunteer, Batch of 2024",
   },
   {
     id: "t3",
@@ -661,6 +652,120 @@ const defaultEvents = [
 const defaultAnnouncements = [
   { id: "a1", title: "Welcome new volunteers, Batch 2026!", date: "2026-07-15", body: "Orientation on July 22 at 5pm at the AWC office." },
   { id: "a2", title: "Adoption drive success", date: "2026-07-10", body: "12 dogs and 4 cats found forever homes last weekend." },
+];
+
+const defaultAwareness = [
+  {
+    id: "aw1",
+    title: "Emergency Pet & Stray First Aid Basics",
+    category: "First Aid",
+    video_url: "https://www.youtube.com/watch?v=Yxtbvo2rFEA",
+    thumbnail: "/assets/images/rescue_vet.png",
+    duration: "5 min",
+    description:
+      "Essential first-aid steps every student rescuer should know before transporting an injured animal to a veterinary clinic.",
+    created_at: "2026-07-20T09:00:00.000Z",
+  },
+  {
+    id: "aw2",
+    title: "Street Dog Behaviour & Rabies Awareness",
+    category: "Rabies Awareness",
+    video_url: "https://www.youtube.com/watch?v=Fmn89Uorkms",
+    thumbnail: "/assets/images/feed_campus.png",
+    duration: "4 min",
+    description:
+      "Understanding canine body language on campus and how community vaccination keeps both students and dogs safe.",
+    created_at: "2026-07-18T09:00:00.000Z",
+  },
+  {
+    id: "aw3",
+    title: "Dog Bite Immediate First Aid & Prevention",
+    category: "First Aid",
+    video_url: "https://www.youtube.com/watch?v=lYQP0oX8zaU",
+    thumbnail: "/assets/images/about_shelter_dogs_1784629418108.jpg",
+    duration: "3 min",
+    description:
+      "Medical guidance on immediate 15-minute wound washing and timely post-exposure anti-rabies vaccination protocols.",
+    created_at: "2026-07-15T09:00:00.000Z",
+  },
+  {
+    id: "aw4",
+    title: "Community Stray Coexistence & ABC Drives",
+    category: "Campus Care",
+    video_url: "https://www.youtube.com/watch?v=_OJvemb9bdw",
+    thumbnail: "/assets/images/adoption_care.png",
+    duration: "6 min",
+    description:
+      "Why humane Animal Birth Control (ABC), morning feeding zones, and compassionate coexistence create calmer campuses.",
+    created_at: "2026-07-10T09:00:00.000Z",
+  },
+];
+
+const defaultAdoptions = [
+  {
+    id: "adp1",
+    name: "Milo",
+    species: "Dog",
+    breed: "Indian Pariah (Indie)",
+    age: "5 Months",
+    gender: "Male",
+    vaccinated: "Yes (DHPPi & 1st Anti-Rabies)",
+    sterilized: "Scheduled at 6 months",
+    location: "AWC Campus Foster Zone, PSG Tech",
+    temperament: "Playful, affectionate, quick learner, loves morning campus walks.",
+    health_notes: "Vet-cleared by GreenPaws Clinic, dewormed, healthy appetite.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-22T09:00:00.000Z",
+  },
+  {
+    id: "adp2",
+    name: "Chai",
+    species: "Cat",
+    breed: "Ginger Tabby Shorthair",
+    age: "3 Months",
+    gender: "Female",
+    vaccinated: "Yes (1st Tricat Done)",
+    sterilized: "Due at 5 months",
+    location: "Peelamedu Student Foster Care",
+    temperament: "Gentle, purrs easily, litter-trained and comfortable indoors.",
+    health_notes: "Rescued near Canteen Lane, fully recovered and flea-treated.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-21T09:00:00.000Z",
+  },
+  {
+    id: "adp3",
+    name: "Bruno",
+    species: "Dog",
+    breed: "Indian Pariah (Indie)",
+    age: "2 Years",
+    gender: "Male",
+    vaccinated: "Fully Vaccinated",
+    sterilized: "Yes (ABC Neutered)",
+    location: "South Gate Care Sanctuary, PSG Tech",
+    temperament: "Calm, loyal, gentle around students, walks well on a leash.",
+    health_notes: "Routine yearly booster completed; great for a family home or yard.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-19T09:00:00.000Z",
+  },
+  {
+    id: "adp4",
+    name: "Nila",
+    species: "Cat",
+    breed: "Calico Shorthair",
+    age: "8 Months",
+    gender: "Female",
+    vaccinated: "Fully Vaccinated",
+    sterilized: "Yes (Spayed)",
+    location: "GreenPaws Foster Network, Coimbatore",
+    temperament: "Quiet, independent yet affectionate, loves sunny windowsills.",
+    health_notes: "Healthy spayed young cat, ideal for apartments and quiet homes.",
+    image: "",
+    status: "Available",
+    created_at: "2026-07-16T09:00:00.000Z",
+  },
 ];
 
 const defaultQueries = [
@@ -1072,6 +1177,32 @@ app.post("/api/auth/register", async (req, res) => {
   await insertRecord("users", newUser);
   broadcastSync("users");
 
+  // Send Welcome & Account Confirmation email (non-fatal if SMTP isn't configured)
+  const welcomeDelivery = await createStudentEmailNotice({
+    recipient_uid: newUser.id,
+    to: newUser.email,
+    subject: "Welcome to Animal Welfare Club (PSG Tech) — Account Confirmed",
+    body: [
+      `Dear ${newUser.name},`,
+      "",
+      "Welcome to the Animal Welfare Club (PSG College of Technology)! Your student portal account is now active.",
+      "",
+      `Register / Roll No: ${newUser.register_no}`,
+      `Department: ${newUser.department}`,
+      `Year of Study: ${newUser.year}`,
+      `Registered Email: ${newUser.email}`,
+      "",
+      "From your portal you can:",
+      "• Register for campus feeding drives, vaccination camps & workshops",
+      "• Apply to join an AWC volunteer team",
+      "• Report urgent animal rescues with live campus GPS",
+      "• Watch Animal Welfare Awareness videos and ask questions",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+  }).catch(() => ({ delivered: false }));
+
   const token = signToken({
     uid: newUser.id,
     email: newUser.email,
@@ -1083,6 +1214,7 @@ app.post("/api/auth/register", async (req, res) => {
 
   res.json({
     access_token: token,
+    email_sent: Boolean(welcomeDelivery?.delivered),
     user: {
       id: newUser.id,
       uid: newUser.id,
@@ -1098,127 +1230,194 @@ app.post("/api/auth/register", async (req, res) => {
   });
 });
 
-// --- PASSWORD RESET (email link via Brevo) ---
+interface PasswordResetRecord {
+  id: string;
+  email: string;
+  uid: string;
+  otpHash: string;
+  expiresAt: string;
+  attempts: number;
+  createdAt: string;
+}
+
 app.post("/api/auth/reset-password", async (req, res) => {
   const email = cleanStr(req.body?.email, 180).toLowerCase();
-  const generic = {
-    success: true,
-    message: "If this email is registered, a password reset link has been sent. Please check your inbox and spam folder.",
-  };
+  if (!email || !email.includes("@") || /[\r\n]/.test(email)) {
+    res.status(400).json({ detail: "Please enter a valid registered email address." });
+    return;
+  }
 
-  if (!email || !email.includes("@")) {
-    res.status(400).json({ detail: "Please enter a valid email address." });
+  const smtp = await getSmtpConfig();
+  if (!smtp.configured) {
+    res.status(400).json({
+      detail:
+        "Real Gmail delivery is not connected yet. Ask an AWC Admin to connect Club Gmail inside Admin Panel → Email & Password.",
+    });
+    return;
+  }
+
+  const adminAuth = await readTable<AdminRecord>("admin_auth", {
+    email: BOOTSTRAPPED_ADMIN_EMAIL,
+    name: "AWC Administrator",
+    passwordHash: "",
+  });
+  if (
+    email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() ||
+    email === (adminAuth.email || "").toLowerCase()
+  ) {
+    res.status(400).json({
+      detail: "Primary Admin credentials are updated inside Admin Panel > Account Settings or via ADMIN_PASSCODE.",
+    });
     return;
   }
 
   const users = await readTable<UserRecord[]>("users", []);
   const found = users.find((u) => u.email.toLowerCase() === email);
   if (!found) {
-    // Same response either way so nobody can check which emails are registered
-    res.json(generic);
+    res.status(404).json({
+      detail: "No student account found with this email address. Please use Student Sign Up first.",
+    });
     return;
   }
 
-  const token = crypto.randomBytes(32).toString("hex");
-  await insertRecord("password_resets", {
-    id: `rst_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const now = Date.now();
+  const expiresAt = new Date(now + 15 * 60 * 1000).toISOString();
+
+  const existingResets = await readTable<PasswordResetRecord[]>("password_resets", []);
+  const remaining = existingResets.filter(
+    (r) =>
+      r.email.toLowerCase() !== email &&
+      new Date(r.expiresAt).getTime() > now
+  );
+  const newReset: PasswordResetRecord = {
+    id: `rst_${now}_${crypto.randomBytes(3).toString("hex")}`,
+    email,
     uid: found.id,
-    tokenHash: sha256(token),
-    expires_at: Date.now() + 30 * 60 * 1000,
+    otpHash: hashPassword(otp),
+    expiresAt,
+    attempts: 0,
+    createdAt: new Date(now).toISOString(),
+  };
+  await writeTable("password_resets", [newReset, ...remaining]);
+
+  const mailResult = await sendRealSmtpMail({
+    to: found.email,
+    subject: "AWC PSG Tech — Password Reset Verification Code",
+    text: [
+      `Dear ${found.name},`,
+      "",
+      "We received a request to reset your Animal Welfare Club (PSG Tech) student portal password.",
+      "",
+      `Your 6-digit verification code is: ${otp}`,
+      "",
+      "This code will expire in 15 minutes. Enter it on the Sign In page to set a new password.",
+      "If you did not request this, you can safely ignore this email.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
   });
 
-  const base = (process.env.APP_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
-  const link = `${base}/reset-password?token=${token}`;
-
-  const sent = await sendMail(
-    found.email,
-    "Reset your AWC password",
-    `Hi ${found.name},\n\nClick this link to set a new password (valid for 30 minutes):\n${link}\n\nIf you did not request this, you can ignore this email.\n\nAnimal Welfare Club · PSG Tech`
-  );
-  if (!sent) {
-    console.error("[AWC] Password reset email could not be sent to", found.email);
-  }
-
-  res.json(generic);
-});
-
-app.get("/reset-password", (req, res) => {
-  const token = String(req.query.token || "").replace(/[^a-fA-F0-9]/g, "");
-  res.type("html").send(`<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Reset Password · AWC PSG Tech</title>
-<style>
-  body{font-family:system-ui,sans-serif;max-width:380px;margin:60px auto;padding:0 16px;color:#1f2937}
-  input{width:100%;padding:10px;margin:8px 0;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:8px}
-  button{padding:10px 18px;border:0;border-radius:8px;background:#16a34a;color:#fff;font-size:15px;cursor:pointer}
-  #msg{margin-top:14px}
-</style>
-</head>
-<body>
-<h2>Set a new password</h2>
-<input id="pw" type="password" placeholder="New password (min 6 characters)">
-<button id="btn">Reset Password</button>
-<p id="msg"></p>
-<script>
-document.getElementById("btn").onclick = async function () {
-  var m = document.getElementById("msg");
-  m.textContent = "Please wait...";
-  try {
-    var r = await fetch("/api/auth/reset-password/confirm", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: "${token}", password: document.getElementById("pw").value })
+  if (!mailResult.delivered) {
+    res.status(502).json({
+      detail:
+        "Could not send verification email right now. Please ask an AWC Admin to verify SMTP Email Delivery settings.",
     });
-    var d = await r.json().catch(function () { return {}; });
-    if (r.ok) {
-      m.textContent = "Password updated! Redirecting to login...";
-      setTimeout(function () { location.href = "/"; }, 1500);
-    } else {
-      m.textContent = d.detail || "Something went wrong.";
-    }
-  } catch (e) {
-    m.textContent = "Network error. Please try again.";
+    return;
   }
-};
-</script>
-</body>
-</html>`);
+
+  res.json({
+    success: true,
+    message: `A 6-digit verification code has been sent to ${found.email}. Check your inbox (and spam folder).`,
+  });
 });
 
 app.post("/api/auth/reset-password/confirm", async (req, res) => {
-  const token = String(req.body?.token || "");
-  const password = String(req.body?.password || "");
+  const email = cleanStr(req.body?.email, 180).toLowerCase();
+  const code = cleanStr(req.body?.code, 12).replace(/\s+/g, "");
+  const newPassword = String(req.body?.new_password || "");
 
-  if (password.length < 6) {
-    res.status(400).json({ detail: "Password must be at least 6 characters long." });
+  if (!email || !email.includes("@")) {
+    res.status(400).json({ detail: "Valid email address is required." });
     return;
   }
-  if (!token) {
-    res.status(400).json({ detail: "This reset link is invalid. Please request a new one." });
+  if (!/^\d{6}$/.test(code)) {
+    res.status(400).json({ detail: "Please enter the 6-digit verification code sent to your email." });
     return;
   }
-
-  const resets = await readTable<any[]>("password_resets", []);
-  const rec = resets.find((r) => r.tokenHash === sha256(token));
-  if (!rec || Date.now() > rec.expires_at) {
-    res.status(400).json({ detail: "This reset link is invalid or has expired. Please request a new one." });
+  if (newPassword.length < 6) {
+    res.status(400).json({ detail: "New password must be at least 6 characters long." });
     return;
   }
 
-  const updated = await updateRecord<any>("users", "id", rec.uid, {
-    passwordHash: hashPassword(password),
+  const resets = await readTable<PasswordResetRecord[]>("password_resets", []);
+  const rec = resets.find((r) => r.email.toLowerCase() === email);
+  if (!rec) {
+    res.status(400).json({ detail: "No active reset code found. Please request a new code." });
+    return;
+  }
+
+  if (Date.now() > new Date(rec.expiresAt).getTime()) {
+    await writeTable(
+      "password_resets",
+      resets.filter((r) => r.email.toLowerCase() !== email)
+    );
+    res.status(400).json({ detail: "Verification code expired. Please request a new code." });
+    return;
+  }
+
+  if (rec.attempts >= 5) {
+    await writeTable(
+      "password_resets",
+      resets.filter((r) => r.email.toLowerCase() !== email)
+    );
+    res.status(400).json({ detail: "Too many incorrect attempts. Please request a new verification code." });
+    return;
+  }
+
+  if (!verifyPassword(code, rec.otpHash)) {
+    const updatedResets = resets.map((r) =>
+      r.id === rec.id ? { ...r, attempts: (r.attempts || 0) + 1 } : r
+    );
+    await writeTable("password_resets", updatedResets);
+    res.status(400).json({ detail: "Incorrect verification code. Please check your email and try again." });
+    return;
+  }
+
+  const updatedUser = await updateRecord<UserRecord>("users", "id", rec.uid, {
+    passwordHash: hashPassword(newPassword),
     updated_at: new Date().toISOString(),
   });
-  await deleteRecord("password_resets", "id", rec.id);
+  await writeTable(
+    "password_resets",
+    resets.filter((r) => r.email.toLowerCase() !== email)
+  );
 
-  if (!updated) {
-    res.status(404).json({ detail: "User not found." });
+  if (!updatedUser) {
+    res.status(404).json({ detail: "Student account not found." });
     return;
   }
-  res.json({ success: true });
+
+  void createStudentEmailNotice({
+    recipient_uid: updatedUser.id,
+    to: updatedUser.email,
+    subject: "AWC PSG Tech — Your Password Was Reset",
+    body: [
+      `Dear ${updatedUser.name},`,
+      "",
+      "Your Animal Welfare Club (PSG Tech) student portal password has been updated successfully.",
+      "If you did not make this change, please contact an AWC coordinator immediately.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+  }).catch(() => {});
+
+  res.json({
+    success: true,
+    message: "Password updated! You can now sign in with your new password.",
+  });
 });
 
 app.get("/api/auth/me", async (req, res) => {
@@ -1382,6 +1581,215 @@ app.put("/api/admin/credentials", async (req, res) => {
   });
 });
 
+app.get("/api/admin/email-status", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+  const smtp = await getSmtpConfig();
+  res.json({
+    configured: smtp.configured,
+    source: smtp.source,
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    senderEmail: smtp.fromEmail || smtp.user || "",
+    updatedAt: smtp.updatedAt || "",
+  });
+});
+
+app.put("/api/admin/email-settings", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const smtpUser = cleanStr(req.body?.smtp_user, 180).toLowerCase();
+  const rawHost = cleanStr(req.body?.smtp_host, 140) || "smtp.gmail.com";
+  const host = rawHost;
+  const rawPort = Number(req.body?.smtp_port);
+  const port = Number.isFinite(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 465;
+  const secure = port === 465;
+
+  if (!smtpUser || !smtpUser.includes("@") || /[\r\n]/.test(smtpUser)) {
+    res.status(400).json({ detail: "Please enter a valid sender Gmail address." });
+    return;
+  }
+
+  const rawInputPass = String(req.body?.smtp_pass || "").trim();
+  const saved = await readTable<any>("email_settings", {});
+  let pass = host.toLowerCase().includes("gmail")
+    ? rawInputPass.replace(/\s+/g, "")
+    : rawInputPass;
+
+  if (!pass && saved?.smtpUser === smtpUser && saved?.encryptedPass) {
+    pass = decryptSmtpSecret(saved.encryptedPass);
+  }
+
+  if (!pass || /[\r\n]/.test(pass)) {
+    res.status(400).json({
+      detail: "Please enter your 16-character Google App Password (no spaces needed).",
+    });
+    return;
+  }
+
+  const testRecipient = cleanStr(req.body?.test_to || smtpUser, 180).toLowerCase();
+  if (!testRecipient || !testRecipient.includes("@") || /[\r\n]/.test(testRecipient)) {
+    res.status(400).json({ detail: "Please enter a valid recipient email for test verification." });
+    return;
+  }
+
+  const overrideCfg: ResolvedSmtpConfig = {
+    configured: true,
+    source: "admin_panel",
+    host,
+    port,
+    secure,
+    user: smtpUser,
+    pass,
+    fromEmail: smtpUser,
+  };
+
+  const verifyResult = await sendRealSmtpMail(
+    {
+      to: testRecipient,
+      subject: "AWC PSG Tech — Gmail Delivery Connected!",
+      text: [
+        `Hello ${user.name || "AWC Coordinator"},`,
+        "",
+        "Your Animal Welfare Club (PSG Tech) portal is now connected to real Gmail delivery.",
+        `Connected Sender Gmail: ${smtpUser}`,
+        "",
+        "Students will now receive real Gmail emails for:",
+        "• Event Registrations & Upcoming Event Reminders",
+        "• Student Sign Up & Password Reset OTP Codes",
+        "• Volunteer Applications & Coordinator Approvals",
+        "• Emergency Rescue Updates, Queries & Awareness Videos",
+        "",
+        "Animal Welfare Club · PSG Tech",
+      ].join("\n"),
+    },
+    overrideCfg
+  );
+
+  if (!verifyResult.delivered) {
+    res.status(400).json({
+      detail:
+        verifyResult.reason ||
+        "Could not sign in to Gmail SMTP. Please verify your Gmail address and 16-character Google App Password.",
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  await writeTable("email_settings", {
+    enabled: true,
+    smtpUser,
+    fromEmail: smtpUser,
+    host,
+    port,
+    encryptedPass: encryptSmtpSecret(pass),
+    updatedAt: nowIso,
+    updatedBy: user.email,
+  });
+
+  res.json({
+    success: true,
+    configured: true,
+    source: "admin_panel",
+    senderEmail: smtpUser,
+    host,
+    port,
+    testedTo: testRecipient,
+    messageId: verifyResult.messageId || "",
+    updatedAt: nowIso,
+  });
+});
+
+app.delete("/api/admin/email-settings", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+  await writeTable("email_settings", {
+    enabled: false,
+    smtpUser: "",
+    fromEmail: "",
+    host: "smtp.gmail.com",
+    port: 465,
+    encryptedPass: "",
+    updatedAt: new Date().toISOString(),
+  });
+  const smtp = await getSmtpConfig();
+  res.json({
+    success: true,
+    configured: smtp.configured,
+    source: smtp.source,
+    senderEmail: smtp.fromEmail || smtp.user || "",
+  });
+});
+
+app.post("/api/admin/email-test", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const smtp = await getSmtpConfig();
+  if (!smtp.configured) {
+    res.status(400).json({
+      detail: "Club Gmail is not connected yet. Connect your Gmail + App Password below first.",
+    });
+    return;
+  }
+
+  const toEmail = cleanStr(req.body?.to_email || smtp.fromEmail || user.email, 180).toLowerCase();
+  if (!toEmail || !toEmail.includes("@") || /[\r\n]/.test(toEmail)) {
+    res.status(400).json({ detail: "Please enter a valid recipient email address." });
+    return;
+  }
+
+  const result = await sendRealSmtpMail({
+    to: toEmail,
+    subject: "AWC PSG Tech — Real Email Delivery Test Successful",
+    text: [
+      `Hello ${user.name || "AWC Admin"},`,
+      "",
+      "This is a live test email from your Animal Welfare Club (PSG College of Technology) portal.",
+      `SMTP Server: ${smtp.host}:${smtp.port}`,
+      `Sender: ${smtp.fromEmail}`,
+      "",
+      "Real student email notifications are now working for:",
+      "• Student Sign Up & Welcome Confirmation",
+      "• Volunteer Applications & Admin Approvals",
+      "• Event Registrations & Event Reminders",
+      "• Emergency Rescue Tickets & Rescue Updates",
+      "• Activity Queries & Coordinator Replies",
+      "• New Awareness Video Alerts",
+      "• Password Reset Verification Codes",
+      "",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+  });
+
+  if (!result.delivered) {
+    res.status(502).json({
+      detail: result.reason || "Gmail test delivery failed. Verify your Gmail App Password.",
+    });
+    return;
+  }
+
+  res.json({
+    success: true,
+    to: toEmail,
+    messageId: result.messageId || "",
+  });
+});
+
 app.get("/api/admins", async (req, res) => {
   const user = await resolveAuthUser(req);
   if (!user || !user.isBootstrappedAdmin) {
@@ -1497,6 +1905,219 @@ app.put("/api/content/stats", async (req, res) => {
   res.json(updated);
 });
 
+function escapeEmailHtml(str: string): string {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatBrandedEmailHtml(subject: string, bodyText: string): string {
+  const safeSubject = escapeEmailHtml(subject);
+  const paragraphs = String(bodyText || "")
+    .split(/\n{2,}/)
+    .map((block) => {
+      const safeBlock = escapeEmailHtml(block).replace(/\n/g, "<br/>");
+      return `<p style="margin:0 0 14px 0;line-height:1.6;color:#1e3a2a;font-size:14px;">${safeBlock}</p>`;
+    })
+    .join("");
+
+  return `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f1e3;padding:24px;">
+      <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid #d9d0b8;border-radius:16px;overflow:hidden;">
+        <div style="background:#1e3a2a;color:#efe6cf;padding:18px 24px;">
+          <div style="font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#e89670;font-weight:700;">PSG College of Technology</div>
+          <div style="font-size:20px;font-weight:700;margin-top:4px;">Animal Welfare Club · Official Notice</div>
+        </div>
+        <div style="padding:24px;">
+          <h2 style="margin:0 0 16px 0;font-size:17px;color:#1e3a2a;">${safeSubject}</h2>
+          ${paragraphs}
+        </div>
+        <div style="background:#efe6cf;padding:14px 24px;font-size:11px;color:#1e3a2a;opacity:0.8;">
+          Animal Welfare Club · PSG College of Technology, Peelamedu, Coimbatore · Helpline: +91 94422 12345
+        </div>
+      </div>
+    </div>
+  `.trim();
+}
+
+function stripEnvQuotes(val: string | undefined): string {
+  return String(val || "").trim().replace(/^["']|["']$/g, "").trim();
+}
+
+function getConfigEncryptionKey(): Buffer {
+  return crypto.scryptSync(SESSION_SECRET, "awc-smtp-aes-salt-v1", 32);
+}
+
+function encryptSmtpSecret(plain: string): string {
+  const key = getConfigEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("hex")}:${tag.toString("hex")}:${enc.toString("hex")}`;
+}
+
+function decryptSmtpSecret(payload: string): string {
+  try {
+    const parts = String(payload || "").split(":");
+    if (parts.length !== 3) return "";
+    const [ivHex, tagHex, encHex] = parts;
+    const key = getConfigEncryptionKey();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    const dec = Buffer.concat([decipher.update(Buffer.from(encHex, "hex")), decipher.final()]);
+    return dec.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+interface ResolvedSmtpConfig {
+  configured: boolean;
+  source: "env" | "admin_panel" | "none";
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  fromEmail: string;
+  updatedAt?: string;
+}
+
+async function getSmtpConfig(): Promise<ResolvedSmtpConfig> {
+  const envUser = stripEnvQuotes(process.env.SMTP_USER);
+  const rawEnvPass = stripEnvQuotes(process.env.SMTP_PASS);
+  if (envUser && rawEnvPass) {
+    const rawHost = stripEnvQuotes(process.env.SMTP_HOST);
+    const host = rawHost || "smtp.gmail.com";
+    const pass = host.toLowerCase().includes("gmail")
+      ? rawEnvPass.replace(/\s+/g, "")
+      : rawEnvPass;
+    const rawPort = Number(stripEnvQuotes(process.env.SMTP_PORT));
+    const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 465;
+    const secure = port === 465;
+    const fromEmail = stripEnvQuotes(process.env.SMTP_FROM) || envUser;
+    return { configured: true, source: "env", host, port, secure, user: envUser, pass, fromEmail };
+  }
+
+  try {
+    const saved = await readTable<any>("email_settings", {});
+    if (saved && saved.enabled !== false && saved.smtpUser && saved.encryptedPass) {
+      const pass = decryptSmtpSecret(saved.encryptedPass);
+      if (pass) {
+        const host = cleanStr(saved.host || "smtp.gmail.com", 140);
+        const portNum = Number(saved.port);
+        const port = Number.isFinite(portNum) && portNum > 0 ? portNum : 465;
+        return {
+          configured: true,
+          source: "admin_panel",
+          host,
+          port,
+          secure: port === 465,
+          user: cleanStr(saved.smtpUser, 180),
+          pass,
+          fromEmail: cleanStr(saved.fromEmail || saved.smtpUser, 180),
+          updatedAt: cleanStr(saved.updatedAt || "", 64),
+        };
+      }
+    }
+  } catch {
+    // Ignore read error and fall through to unconfigured
+  }
+
+  return {
+    configured: false,
+    source: "none",
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    user: "",
+    pass: "",
+    fromEmail: "",
+  };
+}
+
+function formatSmtpAuthHint(rawMsg: string): string {
+  if (/badcredentials|username and password not accepted|application-specific password|535/i.test(rawMsg)) {
+    return "Gmail rejected login: Google requires a 16-character App Password (not your regular Gmail password). Enable 2-Step Verification on your Google Account and generate an App Password at myaccount.google.com/apppasswords.";
+  }
+  return rawMsg;
+}
+
+async function sendRealSmtpMail(
+  params: {
+    to: string;
+    subject: string;
+    text: string;
+  },
+  overrideConfig?: ResolvedSmtpConfig
+): Promise<{ delivered: boolean; reason?: string; messageId?: string }> {
+  const to = cleanStr(params.to, 180).toLowerCase();
+  const subject = cleanStr(params.subject, 240);
+  const text = cleanStr(params.text, 5000);
+
+  if (!to || !to.includes("@") || /[\r\n]/.test(to) || /[\r\n]/.test(subject)) {
+    return { delivered: false, reason: "Invalid recipient or subject format." };
+  }
+
+  const smtp = overrideConfig || (await getSmtpConfig());
+  if (!smtp.configured) {
+    return {
+      delivered: false,
+      reason: "Club Gmail is not connected yet. Connect Gmail in Admin Panel → Email & Password.",
+    };
+  }
+
+  const trySend = async (port: number, secure: boolean) => {
+    const transporter = nodemailer.createTransport({
+      host: smtp.host,
+      port,
+      secure,
+      auth: { user: smtp.user, pass: smtp.pass },
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 12000,
+    });
+
+    return transporter.sendMail({
+      from: `"AWC PSG Tech" <${smtp.fromEmail}>`,
+      replyTo: smtp.fromEmail,
+      to,
+      subject,
+      text,
+      html: formatBrandedEmailHtml(subject, text),
+    });
+  };
+
+  try {
+    const info = await trySend(smtp.port, smtp.secure);
+    return { delivered: true, messageId: info?.messageId || "" };
+  } catch (err: any) {
+    const msg = String(err?.message || "SMTP send error");
+    const isAuthErr =
+      Number(err?.responseCode) === 535 ||
+      /auth|invalid login|username and password|application-specific password|badcredentials/i.test(msg);
+
+    if (!isAuthErr && smtp.port === 465) {
+      try {
+        const fallbackInfo = await trySend(587, false);
+        return { delivered: true, messageId: fallbackInfo?.messageId || "" };
+      } catch (fallbackErr: any) {
+        const fbMsg = formatSmtpAuthHint(String(fallbackErr?.message || msg));
+        console.warn(`[AWC SMTP] Failed delivering email to ${to}:`, fbMsg);
+        return { delivered: false, reason: fbMsg };
+      }
+    }
+
+    const formatted = formatSmtpAuthHint(msg);
+    console.warn(`[AWC SMTP] Failed delivering email to ${to}:`, formatted);
+    return { delivered: false, reason: formatted };
+  }
+}
+
 async function resolveStudentEmailByUid(uid: string, fallback?: string): Promise<string> {
   const direct = cleanStr(fallback, 180).toLowerCase();
   if (direct.includes("@")) return direct;
@@ -1513,26 +2134,207 @@ async function createStudentEmailNotice(params: {
   to: string;
   subject: string;
   body: string;
-}): Promise<void> {
+}): Promise<{ delivered: boolean; reason?: string }> {
+  const cleanTo = cleanStr(params.to, 180).toLowerCase();
+  const cleanSubject = cleanStr(params.subject, 240);
+  const cleanBody = cleanStr(params.body, 4000);
+
+  const mailRes = cleanTo.includes("@")
+    ? await sendRealSmtpMail({ to: cleanTo, subject: cleanSubject, text: cleanBody })
+    : { delivered: false, reason: "Invalid student email address." };
+
   const notice = {
     id: `mail_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
     recipient_uid: cleanStr(params.recipient_uid, 128),
-    to: cleanStr(params.to, 180),
-    subject: cleanStr(params.subject, 240),
-    body: cleanStr(params.body, 4000),
+    to: cleanTo,
+    subject: cleanSubject,
+    body: cleanBody,
     status: "sent",
+    smtp_delivered: Boolean(mailRes.delivered),
     timestamp: new Date().toISOString(),
   };
 
   await insertRecord("emails", notice);
-
-  if (notice.to.includes("@")) {
-    await sendMail(notice.to, notice.subject, notice.body);
-  }
   broadcastSync("emails");
+  return { delivered: Boolean(mailRes.delivered), reason: mailRes.reason };
 }
 
-// --- CATIONS & OFFICIAL NOTICES ---
+async function notifyStudentsOfAwarenessVideo(video: Record<string, any>): Promise<void> {
+  const users = await readTable<UserRecord[]>("users", []);
+  if (!Array.isArray(users) || users.length === 0) return;
+
+  const title = cleanStr(video.title || "New Animal Welfare Video", 160);
+  const category = cleanStr(video.category || "Awareness", 60);
+  const duration = cleanStr(video.duration, 30);
+  const description = cleanStr(video.description || "Watch the new awareness session on the Awareness page.", 1200);
+  const nowIso = new Date().toISOString();
+  const smtpConfigured = (await getSmtpConfig()).configured;
+
+  const seenEmails = new Set<string>();
+  const uniqueUsers = users.filter((u) => {
+    const em = cleanStr(u?.email, 180).toLowerCase();
+    if (!u || !(u.id || u.uid) || !em.includes("@") || seenEmails.has(em)) return false;
+    seenEmails.add(em);
+    return true;
+  });
+
+  const notices = uniqueUsers.map((u, idx) => ({
+    id: `mail_${Date.now()}_${idx}_${crypto.randomBytes(2).toString("hex")}`,
+    recipient_uid: cleanStr(u.id || u.uid, 128),
+    to: cleanStr(u.email, 180).toLowerCase(),
+    subject: `New Awareness Video: ${title}`,
+    body: [
+      `Dear ${cleanStr(u.name || "Student", 120)},`,
+      "",
+      "A new animal welfare awareness video has been published by Animal Welfare Club (PSG Tech):",
+      "",
+      `Title: ${title}`,
+      `Topic: ${category}${duration ? ` · ${duration}` : ""}`,
+      `Overview: ${description}`,
+      "",
+      "Open the Awareness page on the AWC website to watch the full video.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+    status: "sent",
+    smtp_delivered: false,
+    timestamp: nowIso,
+  }));
+
+  if (notices.length === 0) return;
+
+  if (mongoDb && mongoConnected) {
+    await mongoDb.collection<any>("emails").insertMany(notices.map((n) => ({ ...n })));
+  } else {
+    const existing = await readTable<any[]>("emails", []);
+    await writeTable("emails", [...notices, ...existing]);
+  }
+
+  broadcastSync("emails");
+
+  if (smtpConfigured) {
+    void (async () => {
+      const BATCH_SIZE = 5;
+      let anyDelivered = false;
+      for (let i = 0; i < notices.length; i += BATCH_SIZE) {
+        const batch = notices.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map((n) =>
+            sendRealSmtpMail({
+              to: n.to,
+              subject: n.subject,
+              text: n.body,
+            })
+          )
+        );
+        for (let j = 0; j < batch.length; j++) {
+          if (results[j]?.delivered) {
+            anyDelivered = true;
+            await updateRecord("emails", "id", batch[j].id, { smtp_delivered: true }).catch(() => {});
+          }
+        }
+      }
+      if (anyDelivered) {
+        broadcastSync("emails");
+      }
+    })();
+  }
+}
+
+async function notifyStudentsOfNewAdoptionPet(pet: Record<string, any>): Promise<void> {
+  const users = await readTable<UserRecord[]>("users", []);
+  if (!Array.isArray(users) || users.length === 0) return;
+
+  const petName = cleanStr(pet.name || "Rescued Companion", 120);
+  const species = cleanStr(pet.species || "Pet", 40);
+  const breed = cleanStr(pet.breed || "Indie", 80);
+  const age = cleanStr(pet.age || "Young", 40);
+  const gender = cleanStr(pet.gender || "", 24);
+  const vaccinated = cleanStr(pet.vaccinated || "Vet Checked", 80);
+  const location = cleanStr(pet.location || "PSG Tech Campus Foster", 140);
+  const temperament = cleanStr(
+    pet.temperament || "Friendly rescued companion looking for a loving forever home.",
+    600
+  );
+  const nowIso = new Date().toISOString();
+  const smtpConfigured = (await getSmtpConfig()).configured;
+
+  const seenEmails = new Set<string>();
+  const uniqueUsers = users.filter((u) => {
+    const em = cleanStr(u?.email, 180).toLowerCase();
+    if (!u || !(u.id || u.uid) || !em.includes("@") || seenEmails.has(em)) return false;
+    seenEmails.add(em);
+    return true;
+  });
+
+  const notices = uniqueUsers.map((u, idx) => ({
+    id: `mail_${Date.now()}_${idx}_${crypto.randomBytes(2).toString("hex")}`,
+    recipient_uid: cleanStr(u.id || u.uid, 128),
+    to: cleanStr(u.email, 180).toLowerCase(),
+    subject: `New Pet Available for Adoption: ${petName} (${species})`,
+    body: [
+      `Dear ${cleanStr(u.name || "Student", 120)},`,
+      "",
+      "A rescued animal is now looking for a loving forever home through Animal Welfare Club (PSG Tech):",
+      "",
+      `Name: ${petName}`,
+      `Details: ${species} · ${breed} · ${age}${gender ? ` · ${gender}` : ""}`,
+      `Medical: ${vaccinated}`,
+      `Foster Location: ${location}`,
+      `Personality: ${temperament}`,
+      "",
+      "Open the Pet Adoption page on the AWC website to view details and submit an adoption application.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+    status: "sent",
+    smtp_delivered: false,
+    timestamp: nowIso,
+  }));
+
+  if (notices.length === 0) return;
+
+  if (mongoDb && mongoConnected) {
+    await mongoDb.collection<any>("emails").insertMany(notices.map((n) => ({ ...n })));
+  } else {
+    const existing = await readTable<any[]>("emails", []);
+    await writeTable("emails", [...notices, ...existing]);
+  }
+
+  broadcastSync("emails");
+
+  if (smtpConfigured) {
+    void (async () => {
+      const BATCH_SIZE = 5;
+      let anyDelivered = false;
+      for (let i = 0; i < notices.length; i += BATCH_SIZE) {
+        const batch = notices.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map((n) =>
+            sendRealSmtpMail({
+              to: n.to,
+              subject: n.subject,
+              text: n.body,
+            })
+          )
+        );
+        for (let j = 0; j < batch.length; j++) {
+          if (results[j]?.delivered) {
+            anyDelivered = true;
+            await updateRecord("emails", "id", batch[j].id, { smtp_delivered: true }).catch(() => {});
+          }
+        }
+      }
+      if (anyDelivered) {
+        broadcastSync("emails");
+      }
+    })();
+  }
+}
+
+// --- APPLICATIONS & OFFICIAL NOTICES ---
 app.post("/api/applications", async (req, res) => {
   const user = await resolveAuthUser(req);
   if (!user) {
@@ -1562,6 +2364,30 @@ app.post("/api/applications", async (req, res) => {
 
   await insertRecord("applications", newApp);
   broadcastSync("applications");
+
+  const toEmail = await resolveStudentEmailByUid(user.uid, newApp.email);
+  await createStudentEmailNotice({
+    recipient_uid: user.uid,
+    to: toEmail,
+    subject: `AWC Volunteer Application Received — ${newApp.full_name}`,
+    body: [
+      `Dear ${newApp.full_name},`,
+      "",
+      "Thank you for applying to join the Animal Welfare Club (PSG Tech)! We have received your volunteer application.",
+      "",
+      `Application ID: ${newApp.id}`,
+      `Roll / Register No: ${newApp.register_no}`,
+      `Department: ${newApp.department} (${newApp.year})`,
+      `Selected Teams: ${newApp.interests.join(", ")}`,
+      "Current Status: Pending Coordinator Review",
+      "",
+      "You will receive another confirmation email as soon as an AWC Coordinator reviews your application.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+  }).catch(() => {});
+
   res.json(newApp);
 });
 
@@ -1708,6 +2534,31 @@ app.post("/api/queries", async (req, res) => {
 
   await insertRecord("queries", newQuery, defaultQueries);
   broadcastSync("queries");
+
+  const toEmail = await resolveStudentEmailByUid(user.uid, newQuery.email);
+  await createStudentEmailNotice({
+    recipient_uid: user.uid,
+    to: toEmail,
+    subject: `AWC Query Received (${newQuery.urgency.toUpperCase()}): ${cleanStr(newQuery.subject, 120)}`,
+    body: [
+      `Dear ${newQuery.name},`,
+      "",
+      "Your query / incident report has been submitted to the Animal Welfare Club (PSG Tech) team.",
+      "",
+      `Query ID: ${newQuery.id}`,
+      `Category: ${newQuery.activity_title} · ${newQuery.query_type}`,
+      `Subject: ${newQuery.subject}`,
+      `Location: ${newQuery.location}`,
+      `Urgency: ${newQuery.urgency.toUpperCase()}`,
+      "Status: Pending Coordinator Review",
+      "",
+      "Our coordinator team will reply soon, and you will receive the response directly by email.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+  }).catch(() => {});
+
   res.json(newQuery);
 });
 
@@ -1820,8 +2671,432 @@ app.post("/api/event-registrations", async (req, res) => {
 
   await insertRecord("event_registrations", newReg);
   broadcastSync("event_registrations");
-  res.json(newReg);
+
+  const allEvents = await readTable<any[]>("events", defaultEvents);
+  const matchedEvent = allEvents.find((ev) => String(ev.id) === eventId);
+  const timing = getServerEventTiming(matchedEvent);
+  const toEmail = await resolveStudentEmailByUid(user.uid, newReg.email);
+
+  const eventDetails = [
+    `Event: ${newReg.event_title}`,
+    matchedEvent?.date ? `Date: ${matchedEvent.date}` : "",
+    matchedEvent?.time ? `Time: ${matchedEvent.time}` : "",
+    matchedEvent?.location ? `Location: ${matchedEvent.location}` : "",
+  ].filter(Boolean);
+
+  const timingHeadline = timing.isHappeningToday
+    ? `🔔 HAPPENING TODAY: Your registration for "${newReg.event_title}" is confirmed — the event is taking place today!`
+    : timing.isUpcomingSoon
+      ? `📅 COMING UP SOON: Your registration for "${newReg.event_title}" is confirmed — this event starts soon (${timing.label})!`
+      : `Your registration for "${newReg.event_title}" is confirmed!`;
+
+  const confirmDelivery = await createStudentEmailNotice({
+    recipient_uid: user.uid,
+    to: toEmail,
+    subject: timing.isHappeningToday
+      ? `Happening Today · Registration Confirmed: ${cleanStr(newReg.event_title, 130)}`
+      : `Event Registration Confirmed: ${cleanStr(newReg.event_title, 140)}`,
+    body: [
+      `Dear ${newReg.name},`,
+      "",
+      timingHeadline,
+      "",
+      `Registration Pass ID: ${newReg.id}`,
+      `Roll / Register No: ${newReg.register_no || "STUDENT"}`,
+      `Department: ${newReg.department || "PSG Tech"} (${newReg.year || "Student"})`,
+      ...eventDetails,
+      newReg.answers?.preferred_slot ? `Preferred Slot: ${cleanStr(newReg.answers.preferred_slot, 120)}` : null,
+      newReg.answers?.campus_zone ? `Preferred Area: ${cleanStr(newReg.answers.campus_zone, 120)}` : null,
+      "",
+      "You will receive a one-time reminder the night before the event (from 6:00 PM). Please report at the venue 10 minutes before the scheduled start time.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ]
+      .filter((line): line is string => line !== null)
+      .join("\n"),
+  }).catch((err: any) => ({ delivered: false, reason: String(err?.message || "Email notice failed") }));
+
+  const smtp = await getSmtpConfig();
+  const confirmationSmtp = Boolean(confirmDelivery?.delivered);
+  const confirmationSmtpError = confirmationSmtp ? "" : cleanStr(confirmDelivery?.reason || "", 320);
+
+  const regPatch: Record<string, any> = {
+    confirmation_smtp: confirmationSmtp,
+    confirmation_smtp_error: confirmationSmtpError,
+  };
+  if (timing.shouldAutoNotify && timing.dateKey) {
+    regPatch.auto_reminder_sent_for_key = timing.dateKey;
+    regPatch.auto_reminder_sent_at = new Date().toISOString();
+  }
+
+  await updateRecord("event_registrations", "id", newReg.id, regPatch).catch(() => {});
+  broadcastSync("event_registrations");
+
+  res.json({
+    ...newReg,
+    confirmation_smtp: confirmationSmtp,
+    confirmation_smtp_error: confirmationSmtpError,
+    email_sent: confirmationSmtp,
+    email_error: confirmationSmtpError,
+    smtp_configured: smtp.configured,
+    event_timing: timing,
+  });
 });
+
+async function sendReminderForRegistration(
+  reg: Record<string, any>,
+  matchedEvent: Record<string, any> | undefined,
+  customNote = "",
+  isAutomatic = false,
+  autoKey = ""
+): Promise<{ id: string; to: string; delivered: boolean; reason?: string; reminder_sent_at: string }> {
+  const toEmail = await resolveStudentEmailByUid(reg.user_id, reg.email);
+  const eventTitle = cleanStr(reg.event_title || matchedEvent?.title || "AWC Event", 160);
+  const cleanNote = cleanStr(customNote, 1000);
+  const timing = getServerEventTiming(matchedEvent);
+
+  const eventDetails = [
+    `Event: ${eventTitle}`,
+    matchedEvent?.date ? `Date: ${matchedEvent.date}` : null,
+    matchedEvent?.time ? `Time: ${matchedEvent.time}` : null,
+    matchedEvent?.location ? `Location: ${matchedEvent.location}` : null,
+    reg.answers?.preferred_slot
+      ? `Your Slot: ${cleanStr(reg.answers.preferred_slot, 120)}`
+      : null,
+    reg.answers?.campus_zone
+      ? `Your Assigned Area: ${cleanStr(reg.answers.campus_zone, 120)}`
+      : null,
+  ].filter((line): line is string => line !== null);
+
+  const bodyLines = [
+    `Dear ${cleanStr(reg.name || "Student", 120)},`,
+    "",
+    timing.isHappeningToday
+      ? `HAPPENING TODAY: This is your one-time reminder for the Animal Welfare Club (PSG Tech) event you registered for today!`
+      : timing.isNightBefore
+        ? `Good evening! This is your night-before reminder for the Animal Welfare Club (PSG Tech) event you registered for tomorrow!`
+        : `This is your one-time reminder for the Animal Welfare Club (PSG Tech) event you registered for!`,
+    "",
+    `Registration Pass ID: ${reg.id}`,
+    `Roll / Register No: ${cleanStr(reg.register_no || "STUDENT", 40)}`,
+    ...eventDetails,
+  ];
+
+  if (cleanNote) {
+    bodyLines.push("", "Coordinator Reminder Note:", cleanNote);
+  }
+
+  bodyLines.push(
+    "",
+    "Please carry your PSG Tech College ID card and report 10 minutes before the scheduled start time.",
+    "You can also check your registration pass anytime on your Student Dashboard.",
+    "",
+    "Warm regards,",
+    "Animal Welfare Club · PSG Tech"
+  );
+
+  const subjectPrefix = timing.isHappeningToday
+    ? "Happening Today"
+    : timing.isNightBefore
+      ? "Tomorrow's Event Reminder"
+      : "Event Reminder";
+  const resMail = await createStudentEmailNotice({
+    recipient_uid: reg.user_id || "",
+    to: toEmail,
+    subject: `${subjectPrefix}: ${eventTitle}${matchedEvent?.date ? ` (${cleanStr(matchedEvent.date, 40)})` : ""}`,
+    body: bodyLines.join("\n"),
+  });
+
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, any> = {
+    reminder_sent_at: nowIso,
+    reminder_count: (Number(reg.reminder_count) || 0) + 1,
+    last_reminder_smtp: resMail.delivered,
+    auto_reminder_sent_at: reg.auto_reminder_sent_at || nowIso,
+    updated_at: nowIso,
+  };
+  if (autoKey) {
+    patch.auto_reminder_sent_for_key = autoKey;
+  }
+  await updateRecord("event_registrations", "id", String(reg.id), patch);
+
+  return {
+    id: String(reg.id),
+    to: toEmail,
+    delivered: resMail.delivered,
+    reason: resMail.reason,
+    reminder_sent_at: nowIso,
+  };
+}
+
+function getIstYmd(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+function getIstWeekday(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    weekday: "short",
+  }).format(date);
+}
+
+function addDaysYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getIstHour(date = new Date()): number {
+  const hrStr = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    hour12: false,
+  }).format(date);
+  const n = Number(hrStr);
+  return Number.isFinite(n) ? n % 24 : 0;
+}
+
+const SERVER_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const SERVER_WEEKDAY_FULL = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+];
+
+function parseServerEventYmd(rawDate: unknown, now = new Date()): string {
+  const s = String(rawDate || "").trim();
+  if (!s) return "";
+  const lower = s.toLowerCase();
+  const todayIst = getIstYmd(now);
+
+  if (/\b(today|tonight|happening today|ongoing|now)\b/.test(lower)) {
+    return todayIst;
+  }
+  if (/\btomorrow\b/.test(lower)) {
+    return addDaysYmd(todayIst, 1);
+  }
+
+  const isoMatch = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y.padStart(4, "0")}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+
+  const dmyMatch = s.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+  if (dmyMatch) {
+    const [, d, m, y] = dmyMatch;
+    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+
+  if (/\d/.test(s)) {
+    const parsed = Date.parse(s);
+    if (Number.isFinite(parsed)) {
+      return getIstYmd(new Date(parsed));
+    }
+  }
+
+  for (let idx = 0; idx < SERVER_WEEKDAY_FULL.length; idx++) {
+    const name = SERVER_WEEKDAY_FULL[idx];
+    if (new RegExp(`\\b${name}\\b`, "i").test(lower)) {
+      const todayShort = getIstWeekday(now);
+      const todayIdx = SERVER_WEEKDAYS.indexOf(todayShort);
+      if (todayIdx >= 0) {
+        const delta = (idx - todayIdx + 7) % 7;
+        return addDaysYmd(todayIst, delta);
+      }
+    }
+  }
+
+  return "";
+}
+
+function getServerEventTiming(
+  ev: { date?: string; time?: string } | undefined,
+  now = new Date()
+): {
+  isHappeningToday: boolean;
+  isNightBefore: boolean;
+  isUpcomingSoon: boolean;
+  shouldAutoNotify: boolean;
+  dateKey: string;
+  label: string;
+} {
+  const rawDate = String(ev?.date || "").trim();
+  const lower = rawDate.toLowerCase();
+  const todayIst = getIstYmd(now);
+  const tomorrowIst = addDaysYmd(todayIst, 1);
+  const istHour = getIstHour(now);
+
+  if (/\bweekend\b/.test(lower)) {
+    const weekday = getIstWeekday(now);
+    const isWeekend = weekday === "Sat" || weekday === "Sun";
+    const isFridayNight = weekday === "Fri" && istHour >= 18;
+    if (isWeekend) {
+      return {
+        isHappeningToday: true,
+        isNightBefore: false,
+        isUpcomingSoon: true,
+        shouldAutoNotify: true,
+        dateKey: `weekend-${todayIst}`,
+        label: "Happening Today · Weekend Drive",
+      };
+    }
+    if (isFridayNight) {
+      return {
+        isHappeningToday: false,
+        isNightBefore: true,
+        isUpcomingSoon: true,
+        shouldAutoNotify: true,
+        dateKey: `weekend-${tomorrowIst}`,
+        label: "Tomorrow · Night Before",
+      };
+    }
+    return {
+      isHappeningToday: false,
+      isNightBefore: false,
+      isUpcomingSoon: false,
+      shouldAutoNotify: false,
+      dateKey: "",
+      label: rawDate || "Every Weekend",
+    };
+  }
+
+  const eventYmd = parseServerEventYmd(rawDate, now);
+  if (!eventYmd) {
+    return {
+      isHappeningToday: false,
+      isNightBefore: false,
+      isUpcomingSoon: false,
+      shouldAutoNotify: false,
+      dateKey: "",
+      label: rawDate || "TBA",
+    };
+  }
+
+  if (eventYmd === todayIst) {
+    return {
+      isHappeningToday: true,
+      isNightBefore: false,
+      isUpcomingSoon: true,
+      shouldAutoNotify: true,
+      dateKey: eventYmd,
+      label: "Happening Today",
+    };
+  }
+  if (eventYmd === tomorrowIst) {
+    const isNightBefore = istHour >= 18;
+    return {
+      isHappeningToday: false,
+      isNightBefore,
+      isUpcomingSoon: isNightBefore,
+      shouldAutoNotify: isNightBefore,
+      dateKey: eventYmd,
+      label: isNightBefore ? "Tomorrow · Night Before" : "Tomorrow",
+    };
+  }
+
+  return {
+    isHappeningToday: false,
+    isNightBefore: false,
+    isUpcomingSoon: false,
+    shouldAutoNotify: false,
+    dateKey: eventYmd,
+    label: rawDate,
+  };
+}
+
+function hasEventReminderBeenSent(reg: Record<string, any> | undefined): boolean {
+  if (!reg) return false;
+  return Boolean(
+    reg.reminder_sent_at ||
+      reg.auto_reminder_sent_at ||
+      (Number(reg.reminder_count) || 0) > 0
+  );
+}
+
+let scheduledReminderRunning = false;
+async function runScheduledEventReminders(): Promise<void> {
+  if (scheduledReminderRunning) return;
+  scheduledReminderRunning = true;
+  try {
+    const events = await readTable<any[]>("events", defaultEvents);
+    const registrations = await readTable<any[]>("event_registrations", []);
+    if (!Array.isArray(events) || !Array.isArray(registrations) || registrations.length === 0) {
+      return;
+    }
+
+    const activeEvents: Array<{ ev: any; timing: ReturnType<typeof getServerEventTiming> }> = [];
+    for (const ev of events) {
+      const timing = getServerEventTiming(ev);
+      if (timing.shouldAutoNotify && timing.dateKey) {
+        activeEvents.push({ ev, timing });
+      }
+    }
+
+    if (activeEvents.length === 0) return;
+
+    let notifiedAny = false;
+    for (const reg of registrations) {
+      if (!reg || reg.status === "cancelled" || hasEventReminderBeenSent(reg)) continue;
+      const matched = activeEvents.find(
+        ({ ev }) =>
+          String(ev.id) === String(reg.event_id) ||
+          (ev.title && reg.event_title && String(ev.title).toLowerCase() === String(reg.event_title).toLowerCase())
+      );
+      if (!matched) continue;
+
+      const { ev, timing } = matched;
+      await sendReminderForRegistration(reg, ev, "", true, timing.dateKey).catch(() => {});
+      notifiedAny = true;
+    }
+
+    if (notifiedAny) {
+      broadcastSync("event_registrations");
+      broadcastSync("emails");
+    }
+  } catch (err) {
+    console.warn("[AWC Reminder Scheduler] Check failed:", err);
+  } finally {
+    scheduledReminderRunning = false;
+  }
+}
+
+async function notifyRegisteredStudentsOfEventUpdate(
+  prevEvent: Record<string, any>,
+  nextEvent: Record<string, any>
+): Promise<void> {
+  if (cleanStr(prevEvent.title, 160) === cleanStr(nextEvent.title, 160)) return;
+
+  const registrations = await readTable<any[]>("event_registrations", []);
+  const targets = registrations.filter(
+    (r) =>
+      r &&
+      r.status !== "cancelled" &&
+      (String(r.event_id) === String(nextEvent.id) ||
+        (r.event_title &&
+          prevEvent.title &&
+          String(r.event_title).toLowerCase() === String(prevEvent.title).toLowerCase()))
+  );
+
+  for (const reg of targets) {
+    await updateRecord("event_registrations", "id", String(reg.id), {
+      event_title: cleanStr(nextEvent.title, 180),
+    }).catch(() => {});
+  }
+  if (targets.length > 0) {
+    broadcastSync("event_registrations");
+  }
+}
 
 app.get("/api/event-registrations", async (req, res) => {
   const user = await resolveAuthUser(req);
@@ -1911,6 +3186,473 @@ app.delete("/api/event-registrations/:id", async (req, res) => {
   res.json({ success: true });
 });
 
+app.post("/api/event-registrations/:id/remind", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const id = cleanStr(req.params.id, 128);
+  const customNote = cleanStr(req.body?.message, 1000);
+  const registrations = await readTable<any[]>("event_registrations", []);
+  const reg = registrations.find((r) => String(r.id) === id);
+  if (!reg) {
+    res.status(404).json({ detail: "Registration not found" });
+    return;
+  }
+  if (reg.status === "cancelled") {
+    res.status(400).json({ detail: "Cannot send a reminder for a cancelled registration." });
+    return;
+  }
+  if (hasEventReminderBeenSent(reg)) {
+    res.status(400).json({ detail: "One-time reminder has already been sent to this registered student." });
+    return;
+  }
+
+  const events = await readTable<any[]>("events", defaultEvents);
+  const matchedEvent = events.find(
+    (ev) => String(ev.id) === String(reg.event_id) || ev.title === reg.event_title
+  );
+
+  const result = await sendReminderForRegistration(reg, matchedEvent, customNote, false);
+  const smtp = await getSmtpConfig();
+  broadcastSync("event_registrations");
+
+  res.json({
+    success: true,
+    id: result.id,
+    to: result.to,
+    smtp_delivered: result.delivered,
+    smtp_configured: smtp.configured,
+    smtp_error: result.reason || "",
+    reminder_sent_at: result.reminder_sent_at,
+  });
+});
+
+app.post("/api/events/remind", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const filterTitle = cleanStr(req.body?.event_title, 180);
+  const filterId = cleanStr(req.body?.event_id, 128);
+  const customNote = cleanStr(req.body?.message, 1000);
+
+  const registrations = await readTable<any[]>("event_registrations", []);
+  const events = await readTable<any[]>("events", defaultEvents);
+
+  const matchingConfirmed = registrations.filter((r) => {
+    if (!r || r.status === "cancelled") return false;
+    if (filterId && filterId !== "All") {
+      return String(r.event_id) === filterId;
+    }
+    if (filterTitle && filterTitle !== "All") {
+      return r.event_title === filterTitle;
+    }
+    return true;
+  });
+
+  if (matchingConfirmed.length === 0) {
+    res.status(400).json({
+      detail: "No confirmed student registrations found for the selected event.",
+    });
+    return;
+  }
+
+  const targets = matchingConfirmed.filter((r) => !hasEventReminderBeenSent(r));
+  if (targets.length === 0) {
+    res.status(400).json({
+      detail: "All registered students for this event have already received their one-time reminder.",
+    });
+    return;
+  }
+
+  let deliveredCount = 0;
+  let lastError = "";
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+    const batch = targets.slice(i, i + BATCH_SIZE);
+    const results = await Promise.allSettled(
+      batch.map((reg) => {
+        const matchedEvent = events.find(
+          (ev) => String(ev.id) === String(reg.event_id) || ev.title === reg.event_title
+        );
+        return sendReminderForRegistration(reg, matchedEvent, customNote, false);
+      })
+    );
+    for (const r of results) {
+      if (r.status === "fulfilled") {
+        if (r.value.delivered) {
+          deliveredCount++;
+        } else if (!lastError && r.value.reason) {
+          lastError = r.value.reason;
+        }
+      }
+    }
+  }
+
+  const smtp = await getSmtpConfig();
+  broadcastSync("event_registrations");
+  res.json({
+    success: true,
+    total: targets.length,
+    emails_delivered: deliveredCount,
+    smtp_configured: smtp.configured,
+    smtp_error: lastError,
+  });
+});
+
+// --- PET ADOPTION APPLICATIONS & NOTIFICATIONS ---
+app.post("/api/adoption-requests", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    res.status(401).json({ detail: "Please sign in first to submit an adoption application." });
+    return;
+  }
+
+  const petId = cleanStr(req.body?.pet_id, 128);
+  if (!petId) {
+    res.status(400).json({ detail: "Please select a pet to apply for." });
+    return;
+  }
+
+  const pets = await readTable<any[]>("adoptions", defaultAdoptions);
+  const matchedPet = pets.find((p) => String(p.id) === petId);
+  if (!matchedPet) {
+    res.status(404).json({ detail: "Selected pet profile was not found." });
+    return;
+  }
+  if (String(matchedPet.status || "").toLowerCase() === "adopted") {
+    res.status(400).json({ detail: `${matchedPet.name} has already found a forever home!` });
+    return;
+  }
+
+  const applicantName = cleanStr(req.body?.applicant_name || user.name, 120);
+  const applicantEmail = cleanStr(req.body?.email || user.email, 180).toLowerCase();
+  const phone = cleanStr(req.body?.phone || user.phone, 40);
+  const residenceType = cleanStr(req.body?.residence_type || "Day Scholar (Family Home)", 100);
+  const reason = cleanStr(req.body?.reason, 2000);
+
+  if (!applicantName || !applicantEmail.includes("@") || !phone || !reason) {
+    res.status(400).json({
+      detail: "Name, valid email address, phone number, and care plan are required.",
+    });
+    return;
+  }
+
+  const existingReqs = await readTable<any[]>("adoption_requests", []);
+  const dup = existingReqs.find(
+    (r) => r.pet_id === petId && r.user_id === user.uid && r.status !== "rejected"
+  );
+  if (dup) {
+    res.status(400).json({ detail: `You already have an active adoption request for ${matchedPet.name}!` });
+    return;
+  }
+
+  const newReq = {
+    id: `adoptreq_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+    pet_id: petId,
+    pet_name: cleanStr(matchedPet.name || "Rescued Pet", 120),
+    pet_species: cleanStr(matchedPet.species || "Pet", 40),
+    user_id: user.uid,
+    applicant_name: applicantName,
+    register_no: cleanStr(req.body?.register_no || user.register_no || "STUDENT", 40).toUpperCase(),
+    department: cleanStr(req.body?.department || user.department || "PSG Tech", 140),
+    year: cleanStr(req.body?.year || user.year || "Student", 60),
+    email: applicantEmail,
+    phone,
+    residence_type: residenceType,
+    family_consent: cleanStr(req.body?.family_consent || "Yes, full household consent", 120),
+    pet_experience: cleanStr(req.body?.pet_experience || "First-time pet parent", 200),
+    preferred_meetup_date: cleanStr(req.body?.preferred_meetup_date || "", 60),
+    reason,
+    status: "pending",
+    admin_reply: "",
+    email_sent: false,
+    email_error: "",
+    created_at: new Date().toISOString(),
+  };
+
+  await insertRecord("adoption_requests", newReq);
+  broadcastSync("adoption_requests");
+
+  const toEmail = await resolveStudentEmailByUid(user.uid, newReq.email);
+  const studentDelivery = await createStudentEmailNotice({
+    recipient_uid: user.uid,
+    to: toEmail,
+    subject: `Pet Adoption Application Received: ${newReq.pet_name} (${newReq.pet_species})`,
+    body: [
+      `Dear ${newReq.applicant_name},`,
+      "",
+      `Thank you for stepping up to give ${newReq.pet_name} a loving forever home!`,
+      "",
+      `Application ID: ${newReq.id}`,
+      `Pet: ${newReq.pet_name} (${newReq.pet_species})`,
+      `Living Setup: ${newReq.residence_type}`,
+      `Household Consent: ${newReq.family_consent}`,
+      newReq.preferred_meetup_date ? `Preferred Meet & Greet Date: ${newReq.preferred_meetup_date}` : null,
+      "Current Status: Pending Coordinator Review",
+      "",
+      "An AWC Adoption Coordinator will review your care plan and schedule a campus meet-and-greet soon. Updates will arrive here by email and in your Student Dashboard.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ]
+      .filter((line): line is string => line !== null)
+      .join("\n"),
+  }).catch((err: any) => ({ delivered: false, reason: String(err?.message || "") }));
+
+  const emailSent = Boolean(studentDelivery?.delivered);
+  const emailError = emailSent ? "" : cleanStr(studentDelivery?.reason || "", 320);
+
+  await updateRecord("adoption_requests", "id", newReq.id, {
+    email_sent: emailSent,
+    email_error: emailError,
+  }).catch(() => {});
+
+  const smtp = await getSmtpConfig();
+  if (smtp.configured) {
+    void (async () => {
+      const adminAuth = await readTable<AdminRecord>("admin_auth", {
+        email: BOOTSTRAPPED_ADMIN_EMAIL,
+        name: "AWC Administrator",
+        passwordHash: "",
+      });
+      const adminEmail = cleanStr(adminAuth?.email || BOOTSTRAPPED_ADMIN_EMAIL, 180);
+      if (adminEmail.includes("@")) {
+        await sendRealSmtpMail({
+          to: adminEmail,
+          subject: `New Pet Adoption Request: ${newReq.pet_name} — ${newReq.applicant_name}`,
+          text: [
+            `New Pet Adoption Application submitted on the AWC portal:`,
+            "",
+            `Pet: ${newReq.pet_name} (${newReq.pet_species})`,
+            `Student: ${newReq.applicant_name} (${newReq.register_no} · ${newReq.department})`,
+            `Email: ${newReq.email} | Phone: ${newReq.phone}`,
+            `Living Setup: ${newReq.residence_type}`,
+            `Consent: ${newReq.family_consent}`,
+            `Care Plan: ${newReq.reason}`,
+            "",
+            "Open Admin Panel → Pet Adoption to approve, schedule a meetup, or reply.",
+          ].join("\n"),
+        }).catch(() => {});
+      }
+    })();
+  }
+
+  broadcastSync("adoption_requests");
+  res.json({
+    ...newReq,
+    email_sent: emailSent,
+    email_error: emailError,
+    smtp_configured: smtp.configured,
+  });
+});
+
+app.get("/api/adoption-requests", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+  const requests = await readTable<any[]>("adoption_requests", []);
+  res.json(requests);
+});
+
+app.get("/api/adoption-requests/mine", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    res.status(401).json({ detail: "Unauthorized" });
+    return;
+  }
+  const requests = await readTable<any[]>("adoption_requests", []);
+  res.json(requests.filter((r) => r.user_id === user.uid));
+});
+
+app.put("/api/adoption-requests/:id/status", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const id = cleanStr(req.params.id, 128);
+  const statusVal = cleanStr(req.body?.status, 40);
+  if (!["pending", "meetup_scheduled", "approved", "rejected"].includes(statusVal)) {
+    res.status(400).json({ detail: "Invalid adoption request status" });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, any> = {
+    status: statusVal,
+    updated_at: nowIso,
+  };
+  if (req.body?.admin_reply !== undefined) {
+    patch.admin_reply = cleanStr(req.body.admin_reply, 2000);
+  }
+
+  const updated = await updateRecord<any>("adoption_requests", "id", id, patch);
+  if (!updated) {
+    res.status(404).json({ detail: "Adoption request not found" });
+    return;
+  }
+
+  if (statusVal === "approved" && updated.pet_id) {
+    await updateRecord("adoptions", "id", String(updated.pet_id), { status: "Adopted" }, defaultAdoptions).catch(() => {});
+    broadcastSync("adoptions");
+  } else if (statusVal === "meetup_scheduled" && updated.pet_id) {
+    const pets = await readTable<any[]>("adoptions", defaultAdoptions);
+    const pet = pets.find((p) => String(p.id) === String(updated.pet_id));
+    if (pet && (!pet.status || pet.status === "Available")) {
+      await updateRecord("adoptions", "id", String(updated.pet_id), { status: "Pending Review" }, defaultAdoptions).catch(() => {});
+      broadcastSync("adoptions");
+    }
+  }
+
+  let mailResult: { delivered: boolean; reason?: string } = { delivered: false };
+  if (updated.user_id) {
+    const toEmail = await resolveStudentEmailByUid(updated.user_id, updated.email);
+    const petTitle = cleanStr(updated.pet_name || "Rescued Pet", 120);
+    const statusSubject =
+      statusVal === "approved"
+        ? `Adoption Approved! Welcome Home ${petTitle}`
+        : statusVal === "meetup_scheduled"
+          ? `Meet & Greet Scheduled for ${petTitle} — AWC PSG Tech`
+          : statusVal === "rejected"
+            ? `Update on Your Adoption Request for ${petTitle}`
+            : `Adoption Application Status Update — ${petTitle}`;
+
+    const statusLine =
+      statusVal === "approved"
+        ? `Congratulations! Your adoption application for ${petTitle} has been APPROVED by Animal Welfare Club (PSG Tech).`
+        : statusVal === "meetup_scheduled"
+          ? `Good news! Our Adoption Coordinator would like to schedule a campus Meet & Greet for ${petTitle}.`
+          : statusVal === "rejected"
+            ? `Thank you for applying to adopt ${petTitle}. At this stage we could not finalize this placement, though other rescued animals still need caring homes.`
+            : `Your adoption application for ${petTitle} is currently back under coordinator review.`;
+
+    const lines = [
+      `Dear ${cleanStr(updated.applicant_name || "Student", 120)},`,
+      "",
+      statusLine,
+      "",
+      `Application ID: ${updated.id}`,
+      `Status: ${statusVal.replace(/_/g, " ").toUpperCase()}`,
+    ];
+    if (updated.admin_reply) {
+      lines.push("", "Coordinator Note & Meetup Details:", updated.admin_reply);
+    }
+    lines.push("", "Warm regards,", "Animal Welfare Club · PSG Tech");
+
+    mailResult = await createStudentEmailNotice({
+      recipient_uid: updated.user_id,
+      to: toEmail,
+      subject: statusSubject,
+      body: lines.join("\n"),
+    }).catch((err: any) => ({ delivered: false, reason: String(err?.message || "") }));
+  }
+
+  const smtp = await getSmtpConfig();
+  broadcastSync("adoption_requests");
+  res.json({
+    ...updated,
+    smtp_delivered: Boolean(mailResult.delivered),
+    smtp_configured: smtp.configured,
+    smtp_error: mailResult.reason || "",
+  });
+});
+
+app.post("/api/adoption-requests/:id/remind", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user || user.role !== "admin") {
+    res.status(403).json({ detail: "Admin access required" });
+    return;
+  }
+
+  const id = cleanStr(req.params.id, 128);
+  const customNote = cleanStr(req.body?.message, 1000);
+  const requests = await readTable<any[]>("adoption_requests", []);
+  const reqItem = requests.find((r) => String(r.id) === id);
+  if (!reqItem) {
+    res.status(404).json({ detail: "Adoption request not found" });
+    return;
+  }
+
+  const toEmail = await resolveStudentEmailByUid(reqItem.user_id, reqItem.email);
+  const petName = cleanStr(reqItem.pet_name || "Rescued Pet", 120);
+  const bodyLines = [
+    `Dear ${cleanStr(reqItem.applicant_name || "Student", 120)},`,
+    "",
+    `This is a reminder regarding your pet adoption application for ${petName} with Animal Welfare Club (PSG Tech).`,
+    "",
+    `Application ID: ${reqItem.id}`,
+    `Current Status: ${String(reqItem.status || "pending").replace(/_/g, " ").toUpperCase()}`,
+  ];
+  if (customNote) {
+    bodyLines.push("", "Coordinator Reminder Message:", customNote);
+  } else if (reqItem.admin_reply) {
+    bodyLines.push("", "Coordinator Note:", reqItem.admin_reply);
+  }
+  bodyLines.push(
+    "",
+    "Please carry your College ID & family consent contact details if visiting for a meet-and-greet.",
+    "",
+    "Warm regards,",
+    "Animal Welfare Club · PSG Tech"
+  );
+
+  const mailRes = await createStudentEmailNotice({
+    recipient_uid: reqItem.user_id || "",
+    to: toEmail,
+    subject: `Adoption Follow-up Reminder: ${petName}`,
+    body: bodyLines.join("\n"),
+  });
+
+  const nowIso = new Date().toISOString();
+  await updateRecord("adoption_requests", "id", id, {
+    reminder_sent_at: nowIso,
+    updated_at: nowIso,
+  }).catch(() => {});
+  const smtp = await getSmtpConfig();
+  broadcastSync("adoption_requests");
+
+  res.json({
+    success: true,
+    id,
+    to: toEmail,
+    smtp_delivered: mailRes.delivered,
+    smtp_configured: smtp.configured,
+    smtp_error: mailRes.reason || "",
+    reminder_sent_at: nowIso,
+  });
+});
+
+app.delete("/api/adoption-requests/:id", async (req, res) => {
+  const user = await resolveAuthUser(req);
+  if (!user) {
+    res.status(401).json({ detail: "Unauthorized" });
+    return;
+  }
+  const id = cleanStr(req.params.id, 128);
+  const requests = await readTable<any[]>("adoption_requests", []);
+  const target = requests.find((r) => r.id === id);
+  if (!target) {
+    res.status(404).json({ detail: "Adoption request not found" });
+    return;
+  }
+  if (user.role !== "admin" && target.user_id !== user.uid) {
+    res.status(403).json({ detail: "Forbidden" });
+    return;
+  }
+  await deleteRecord("adoption_requests", "id", id);
+  broadcastSync("adoption_requests");
+  res.json({ success: true });
+});
+
 // --- EMERGENCY RESCUE TICKETS ---
 app.post("/api/rescues", async (req, res) => {
   const user = await resolveAuthUser(req);
@@ -1955,6 +3697,31 @@ app.post("/api/rescues", async (req, res) => {
 
   await insertRecord("rescues", newRescue);
   broadcastSync("rescues");
+
+  const toEmail = await resolveStudentEmailByUid(user.uid, user.email);
+  await createStudentEmailNotice({
+    recipient_uid: user.uid,
+    to: toEmail,
+    subject: `Emergency Rescue Ticket Created: ${newRescue.ticket_id} (${newRescue.animal_type})`,
+    body: [
+      `Dear ${newRescue.reporter_name},`,
+      "",
+      "Thank you for reporting an animal in need. Your emergency rescue ticket has been logged with the AWC Rapid Response team.",
+      "",
+      `Ticket ID: ${newRescue.ticket_id}`,
+      `Animal: ${newRescue.animal_type}`,
+      `Urgency: ${newRescue.urgency}`,
+      `Location: ${newRescue.location}${newRescue.landmark ? ` (Landmark: ${newRescue.landmark})` : ""}`,
+      `Status: ${newRescue.status}`,
+      "",
+      "You will receive email updates as soon as volunteers are dispatched or the animal is treated.",
+      "For immediate life-threatening emergencies, please call AWC Helpline: +91 94422 12345 / +91 90000 12345.",
+      "",
+      "Warm regards,",
+      "Animal Welfare Club · PSG Tech",
+    ].join("\n"),
+  }).catch(() => {});
+
   res.json(newRescue);
 });
 
@@ -2242,6 +4009,8 @@ async function getClubContextSummary(): Promise<string> {
   const events = await readTable<any[]>("events", defaultEvents);
   const activities = await readTable<any[]>("activities", defaultActivities);
   const announcements = await readTable<any[]>("announcements", defaultAnnouncements);
+  const awareness = await readTable<any[]>("awareness", defaultAwareness);
+  const adoptions = await readTable<any[]>("adoptions", defaultAdoptions);
   const team = await readTable<any[]>("team", defaultTeam);
 
   const eventsSummary = events
@@ -2259,6 +4028,17 @@ async function getClubContextSummary(): Promise<string> {
     .map((a) => `${a.title}: ${a.body || ""}`)
     .join(" | ");
 
+  const awarenessSummary = awareness
+    .slice(0, 6)
+    .map((w) => `${w.title} (${w.category || "Awareness"})`)
+    .join(", ");
+
+  const adoptionsSummary = adoptions
+    .filter((p) => p.status !== "Adopted")
+    .slice(0, 6)
+    .map((p) => `${p.name} (${p.species}, ${p.age})`)
+    .join(", ");
+
   const teamSummary = team
     .slice(0, 8)
     .map((t) => `${t.name} (${t.role})`)
@@ -2269,9 +4049,11 @@ Reply fast, warmly, and concisely (2-3 short sentences or 3 concise bullet point
 
 Facts:
 - Helpline: +91 94422 12345 / +91 90000 12345 | Email: awc@psgtech.ac.in | IG: @awc.psgtech.
+- Website Pages (do NOT tell users to type slash commands): Click the "Save Animal" button for rescue + GPS pin, visit Pet Adoption page to apply to adopt rescued pets, Awareness page for first-aid & rabies awareness videos, Join Us page to volunteer, Events page to register, or Queries page to ask questions.
 - Campus Hotspots: Main Block, Hostel Q Block (6 AM feeding), Hostel A/B/C/D, PSG Tech Parking, Sports Ground, Hostel Road & South Gate.
-- Website Pages (do NOT tell users to type slash commands): Click the "Save Animal" button for rescue + GPS pin, visit Join Us page to volunteer, Events page to register, or Queries page to ask questions.
+- Adoptable Pets: ${adoptionsSummary || "Check the Pet Adoption page for currently fostered dogs and cats"}.
 - Activities: ${activitiesSummary}.
+- Awareness Videos: ${awarenessSummary}.
 - Events: ${eventsSummary}.
 - Announcements: ${announcementsSummary}.
 - Coordinators: ${teamSummary}.
@@ -2284,8 +4066,33 @@ Facts:
 const chatReplyCache = new Map<string, { text: string; expiresAt: number }>();
 let backupPreferredUntil = 0;
 
+function resolveGeminiApiKey(): string {
+  const raw = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.API_KEY ||
+    ""
+  )
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  if (!raw || raw === "MY_GEMINI_API_KEY") return "";
+  return raw;
+}
+
+function isGeminiAuthError(err: any): boolean {
+  const status = Number(err?.status || err?.code) || 0;
+  const msg = String(err?.message || "");
+  return (
+    status === 401 ||
+    status === 403 ||
+    msg.includes("API_KEY_INVALID") ||
+    msg.includes("PERMISSION_DENIED") ||
+    msg.toLowerCase().includes("leaked")
+  );
+}
+
 app.post("/api/chat", async (req, res) => {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
     res.status(503).json({
       detail: "GEMINI_API_KEY is not configured. Please set it in Settings > Secrets.",
@@ -2407,6 +4214,9 @@ app.post("/api/chat", async (req, res) => {
       } catch (attemptErr: any) {
         lastError = attemptErr;
         const elapsed = Date.now() - attemptStart;
+        if (isGeminiAuthError(attemptErr)) {
+          break;
+        }
         console.warn(
           `[AWC Chat] attempt model=${attempt.model} failed in ${elapsed}ms:`,
           attemptErr?.status || "",
@@ -2434,12 +4244,20 @@ app.post("/api/chat", async (req, res) => {
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
   } catch (err: any) {
-    console.error("AWC AI Chat error:", err);
     const status = Number(err?.status || err?.code) || 500;
     const rawMsg = String(err?.message || "Failed to generate AI response.");
 
+    if (isGeminiAuthError(err)) {
+      console.info("[AWC Chat] Gemini key rejected (403/401) — update GEMINI_API_KEY in Settings > Secrets.");
+    } else {
+      console.error("AWC AI Chat error:", err);
+    }
+
     let friendlyMsg = "AI assistant is temporarily busy. Please try again in a second.";
-    if (
+    if (rawMsg.toLowerCase().includes("leaked")) {
+      friendlyMsg =
+        "Your Gemini API key was reported as leaked and disabled by Google. Please generate a new key and update GEMINI_API_KEY in Settings > Secrets.";
+    } else if (
       status === 403 ||
       status === 400 ||
       rawMsg.includes("API_KEY_INVALID") ||
@@ -2458,11 +4276,179 @@ app.post("/api/chat", async (req, res) => {
   }
 });
 
+// --- AWC AI VOICE TRANSCRIPTION ENDPOINT (GEMINI 3.5 TRANSCRIBE) ---
+const ALLOWED_AUDIO_MIMES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/ogg",
+  "audio/wav",
+  "audio/aac",
+  "audio/x-m4a",
+]);
+
+app.post("/api/chat/transcribe", async (req, res) => {
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
+    res.status(503).json({
+      detail: "GEMINI_API_KEY is not configured. Please set it in Settings > Secrets.",
+    });
+    return;
+  }
+
+  const rawAudio = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+  const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase() : "audio/webm";
+  let normalizedMime = rawMime.split(";")[0].trim() || "audio/webm";
+  if (normalizedMime === "video/webm" || normalizedMime === "audio/x-webm") {
+    normalizedMime = "audio/webm";
+  } else if (normalizedMime === "audio/x-wav") {
+    normalizedMime = "audio/wav";
+  }
+
+  if (!rawAudio) {
+    res.status(400).json({ detail: "Audio recording is required." });
+    return;
+  }
+
+  if (!ALLOWED_AUDIO_MIMES.has(normalizedMime)) {
+    res.status(400).json({ detail: `Unsupported audio format (${normalizedMime}) for transcription.` });
+    return;
+  }
+
+  const base64Data = rawAudio.replace(/^data:(?:audio|video)\/[a-z0-9.+-]+(?:;[^,]+)*;base64,/i, "");
+  const approxBytes = Math.floor((base64Data.length * 3) / 4);
+  if (approxBytes <= 0 || approxBytes > 4 * 1024 * 1024) {
+    res.status(400).json({ detail: "Audio clip must be under 4 MB." });
+    return;
+  }
+
+  try {
+    if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
+      cachedGeminiClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: { "User-Agent": "aistudio-build" },
+          retryOptions: { attempts: 1 },
+        },
+      });
+      cachedGeminiKey = apiKey;
+    }
+
+    const audioPart = {
+      inlineData: {
+        mimeType: normalizedMime,
+        data: base64Data,
+      },
+    };
+
+    const contents = [
+      {
+        role: "user" as const,
+        parts: [
+          audioPart,
+          {
+            text: "Transcribe the spoken words in this audio accurately into plain text in the speaker's language. Return only the spoken words without quotes or extra commentary. If there is only silence or background noise, return SILENCE.",
+          },
+        ],
+      },
+    ];
+
+    const transcribeAttempts = [
+      { model: "gemini-3.5-transcribe", timeoutMs: 5000 },
+      { model: "gemini-3.1-flash-lite", timeoutMs: 8000 },
+      { model: "gemini-4-hydrogen", timeoutMs: 10000 },
+    ];
+
+    let transcribedText = "";
+    let lastError: any = null;
+
+    for (const attempt of transcribeAttempts) {
+      try {
+        const response = await cachedGeminiClient.models.generateContent({
+          model: attempt.model,
+          contents,
+          config: {
+            abortSignal: AbortSignal.timeout(attempt.timeoutMs),
+          },
+        });
+        const parts = response?.candidates?.[0]?.content?.parts;
+        const joined = Array.isArray(parts)
+          ? parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
+          : "";
+        let candidateText = joined;
+        if (!candidateText) {
+          try {
+            candidateText = String(response?.text || "").trim();
+          } catch {
+            candidateText = "";
+          }
+        }
+        transcribedText = candidateText.replace(/^["'`]+|["'`]+$/g, "").trim();
+        lastError = null;
+        break;
+      } catch (attemptErr: any) {
+        lastError = attemptErr;
+        if (isGeminiAuthError(attemptErr)) break;
+        console.warn(
+          `[AWC Voice] model=${attempt.model} failed:`,
+          attemptErr?.status || "",
+          attemptErr?.message || attemptErr
+        );
+      }
+    }
+
+    if (lastError && !transcribedText) {
+      throw lastError;
+    }
+
+    if (
+      !transcribedText ||
+      /^(silence|\[silence\]|\(silence\)|no speech)$/i.test(transcribedText)
+    ) {
+      res.status(400).json({
+        detail: "Could not hear clear speech. Please speak closer to the mic and try again.",
+      });
+      return;
+    }
+
+    res.json({ text: transcribedText });
+  } catch (err: any) {
+    const status = Number(err?.status || err?.code) || 500;
+    const rawMsg = String(err?.message || "");
+    if (isGeminiAuthError(err)) {
+      console.info("[AWC Voice] Gemini key rejected (403/401) — update GEMINI_API_KEY in Settings > Secrets.");
+      res.status(403).json({
+        detail: rawMsg.toLowerCase().includes("leaked")
+          ? "Your Gemini API key was reported as leaked and disabled by Google. Please generate a new key and update GEMINI_API_KEY in Settings > Secrets."
+          : "Gemini API key is missing or unauthorized in Settings > Secrets.",
+      });
+      return;
+    }
+    console.error("AWC Voice Transcribe error:", err);
+    if (status === 429 || rawMsg.includes("RESOURCE_EXHAUSTED")) {
+      res.status(429).json({
+        detail: "Voice transcription quota reached. Please type your question or retry shortly.",
+      });
+      return;
+    }
+    res.status(500).json({
+      detail: rawMsg
+        ? `Voice transcription failed (${rawMsg.slice(0, 120)}). Try browser voice or typing.`
+        : "Voice transcription failed. Please try again.",
+    });
+  }
+});
+
 // --- PUBLIC CMS CRUD COLLECTIONS (STRICT ALLOWLIST) ---
 function getDefaultForCms(coll: string): any[] {
   switch (coll) {
     case "activities":
       return defaultActivities;
+    case "awareness":
+      return defaultAwareness;
+    case "adoptions":
+      return defaultAdoptions;
     case "gallery":
       return defaultGallery;
     case "team":
@@ -2488,6 +4474,26 @@ function sanitizeCmsItem(coll: string, raw: Record<string, any>): Record<string,
         image: cleanStr(raw.image, 1500000),
         description: cleanStr(raw.description || "Details updated by admin.", 2000),
       };
+    case "adoptions": {
+      const validStatus = ["Available", "Pending Review", "Adopted"].includes(raw.status)
+        ? raw.status
+        : "Available";
+      return {
+        name: cleanStr(raw.name || "Rescued Companion", 100),
+        species: cleanStr(raw.species || "Dog", 40),
+        breed: cleanStr(raw.breed || "Indian Pariah (Indie)", 80),
+        age: cleanStr(raw.age || "Young", 40),
+        gender: cleanStr(raw.gender || "Male", 24),
+        vaccinated: cleanStr(raw.vaccinated || "Vaccinated", 100),
+        sterilized: cleanStr(raw.sterilized || "Assessed by Vet", 80),
+        location: cleanStr(raw.location || "AWC Campus Foster Zone, PSG Tech", 160),
+        temperament: cleanStr(raw.temperament || "Gentle, friendly companion looking for a loving home.", 1000),
+        health_notes: cleanStr(raw.health_notes || "Vet-checked and healthy.", 1000),
+        image: sanitizeMediaUrl(raw.image, true, 1500000),
+        status: validStatus,
+        created_at: cleanStr(raw.created_at || new Date().toISOString(), 64),
+      };
+    }
     case "gallery":
       return {
         image: cleanStr(raw.image, 1500000),
@@ -2528,6 +4534,16 @@ function sanitizeCmsItem(coll: string, raw: Record<string, any>): Record<string,
         date: cleanStr(raw.date || new Date().toISOString().slice(0, 10), 40),
         body: cleanStr(raw.body || "Update from AWC.", 2000),
       };
+    case "awareness":
+      return {
+        title: cleanStr(raw.title || "Awareness Video", 180),
+        category: cleanStr(raw.category || "Animal Welfare", 60),
+        video_url: sanitizeMediaUrl(raw.video_url, false, 1000),
+        thumbnail: sanitizeMediaUrl(raw.thumbnail, true, 1500000),
+        duration: cleanStr(raw.duration || "3 min", 30),
+        description: cleanStr(raw.description || "Educational session from AWC PSG Tech.", 2000),
+        created_at: cleanStr(raw.created_at || new Date().toISOString(), 64),
+      };
     default:
       return {};
   }
@@ -2554,12 +4570,21 @@ app.post("/api/:coll", async (req, res) => {
     res.status(404).json({ detail: `Collection ${coll} not found` });
     return;
   }
+  if (coll === "awareness" && !sanitizeMediaUrl(req.body?.video_url, false, 1000)) {
+    res.status(400).json({ detail: "Please provide a valid http(s) video URL (YouTube or MP4 link)." });
+    return;
+  }
   const newItem = {
     id: `${coll.slice(0, 3)}_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
     ...sanitizeCmsItem(coll, req.body || {}),
   };
   await insertRecord(coll, newItem, getDefaultForCms(coll));
   cachedClubContext = null;
+  if (coll === "awareness") {
+    await notifyStudentsOfAwarenessVideo(newItem);
+  } else if (coll === "adoptions") {
+    await notifyStudentsOfNewAdoptionPet(newItem);
+  }
   broadcastSync(coll);
   res.json(newItem);
 });
@@ -2592,9 +4617,16 @@ app.put("/api/:coll/:id", async (req, res) => {
     patch,
     getDefaultForCms(coll)
   );
+  const finalItem = updated || { ...existing, ...patch };
   cachedClubContext = null;
+  if (coll === "events") {
+    await notifyRegisteredStudentsOfEventUpdate(existing, finalItem).catch((err) =>
+      console.warn("[AWC Event Update Notify] Failed:", err)
+    );
+    void runScheduledEventReminders();
+  }
   broadcastSync(coll);
-  res.json(updated || { ...existing, ...patch });
+  res.json(finalItem);
 });
 
 app.delete("/api/:coll/:id", async (req, res) => {
@@ -2641,6 +4673,8 @@ async function seedInitialData(): Promise<void> {
     passwordHash: "",
   });
   await seedCollectionIfEmpty("activities", defaultActivities);
+  await seedCollectionIfEmpty("awareness", defaultAwareness);
+  await seedCollectionIfEmpty("adoptions", defaultAdoptions);
   await seedCollectionIfEmpty("gallery", defaultGallery);
   await seedCollectionIfEmpty("testimonials", defaultTestimonials);
   await seedCollectionIfEmpty("team", defaultTeam);
@@ -2670,6 +4704,13 @@ async function startServer() {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
   });
+
+  setTimeout(() => {
+    void runScheduledEventReminders();
+  }, 6000);
+  setInterval(() => {
+    void runScheduledEventReminders();
+  }, 2 * 60 * 1000);
 }
 
 startServer();
