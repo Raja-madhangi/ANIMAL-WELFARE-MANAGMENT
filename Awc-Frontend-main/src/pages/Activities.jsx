@@ -48,6 +48,14 @@ const Activities = () => {
                 <h2 className="font-serif-display text-[32px] sm:text-[40px] md:text-[56px] leading-[1.08] mt-3 sm:mt-5 text-[#1e3a2a]">{a.title}</h2>
                 <p className="mt-4 sm:mt-6 text-[15px] sm:text-[16px] md:text-[17.5px] leading-relaxed text-[#1e3a2a]/78 max-w-lg">{a.description}</p>
                 <div className="mt-6 sm:mt-8 flex flex-wrap items-center gap-2.5 sm:gap-3">
+                  {String(a.title || '').toLowerCase().includes('adoption') && (
+                    <Link
+                      to="/adoption"
+                      className="inline-flex items-center gap-1.5 bg-[#e89670] text-[#1e3a2a] px-4 sm:px-5 py-2.5 rounded-full text-[12.5px] sm:text-[13px] font-semibold hover:bg-[#d8825c] transition-colors shadow-sm cursor-pointer"
+                    >
+                      View Adoptable Pets <ArrowUpRight size={13} />
+                    </Link>
+                  )}
                   <Link
                     to={`/events?event=${encodeURIComponent(a.title)}`}
                     className="inline-flex items-center gap-1.5 bg-[#1e3a2a] text-[#efe6cf] px-4 sm:px-5 py-2.5 rounded-full text-[12.5px] sm:text-[13px] font-medium hover:bg-[#284d3a] transition-colors shadow-sm cursor-pointer"

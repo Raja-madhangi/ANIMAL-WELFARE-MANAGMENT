@@ -1,5 +1,6 @@
 import {
   activities as defaultActivities,
+  adoptions as defaultAdoptions,
   announcements as defaultAnnouncements,
   awareness as defaultAwareness,
   events as defaultMockEvents,
@@ -12,6 +13,7 @@ import {
 export type CmsCollectionName =
   | 'activities'
   | 'awareness'
+  | 'adoptions'
   | 'gallery'
   | 'team'
   | 'testimonials'
@@ -308,6 +310,7 @@ export async function saveStats(items: any[]): Promise<void> {
 function getCmsFallback(coll: CmsCollectionName): any[] {
   if (coll === 'activities') return defaultActivities;
   if (coll === 'awareness') return defaultAwareness;
+  if (coll === 'adoptions') return defaultAdoptions;
   if (coll === 'gallery') return defaultGallery;
   if (coll === 'events') return DEFAULT_EVENTS_SEED;
   if (coll === 'announcements') return defaultAnnouncements;
@@ -351,7 +354,7 @@ export async function createCmsItem(
     body: JSON.stringify(raw),
   });
   notifySubscribers(coll);
-  if (coll === 'awareness') {
+  if (coll === 'awareness' || coll === 'adoptions') {
     notifySubscribers('emails');
   }
   return created.id;
@@ -367,6 +370,10 @@ export async function updateCmsItem(
     body: JSON.stringify(raw),
   });
   notifySubscribers(coll);
+  if (coll === 'events') {
+    notifySubscribers('event_registrations');
+    notifySubscribers('emails');
+  }
 }
 
 export async function deleteCmsItem(
@@ -626,6 +633,178 @@ export async function deleteRegistration(id: string): Promise<void> {
     method: 'DELETE',
   });
   notifySubscribers('event_registrations');
+}
+
+export async function sendRegistrationReminder(
+  id: string,
+  message = ''
+): Promise<{
+  success: boolean;
+  to: string;
+  smtp_delivered: boolean;
+  smtp_configured: boolean;
+  smtp_error?: string;
+  reminder_sent_at: string;
+}> {
+  const res = await apiFetch(`/event-registrations/${encodeURIComponent(id)}/remind`, {
+    method: 'POST',
+    body: JSON.stringify({ message }),
+  });
+  notifySubscribers('event_registrations');
+  notifySubscribers('emails');
+  return res;
+}
+
+export async function sendEventBulkReminder(params: {
+  event_title?: string;
+  event_id?: string;
+  message?: string;
+}): Promise<{
+  success: boolean;
+  total: number;
+  emails_delivered: number;
+  smtp_configured: boolean;
+  smtp_error?: string;
+}> {
+  const res = await apiFetch('/events/remind', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  notifySubscribers('event_registrations');
+  notifySubscribers('emails');
+  return res;
+}
+
+export async function getAdminEmailStatus(): Promise<{
+  configured: boolean;
+  source: 'env' | 'admin_panel' | 'none';
+  host: string;
+  port: number;
+  secure: boolean;
+  senderEmail: string;
+  updatedAt?: string;
+}> {
+  return apiFetch('/admin/email-status');
+}
+
+export async function saveAdminEmailSettings(payload: {
+  smtp_user: string;
+  smtp_pass: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  test_to?: string;
+}): Promise<{
+  success: boolean;
+  configured: boolean;
+  source: 'admin_panel';
+  senderEmail: string;
+  host: string;
+  port: number;
+  testedTo: string;
+  messageId?: string;
+  updatedAt?: string;
+}> {
+  return apiFetch('/admin/email-settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function disconnectAdminEmailSettings(): Promise<{
+  success: boolean;
+  configured: boolean;
+  source: 'env' | 'admin_panel' | 'none';
+  senderEmail: string;
+}> {
+  return apiFetch('/admin/email-settings', {
+    method: 'DELETE',
+  });
+}
+
+// --- PET ADOPTION REQUESTS ---
+export function subscribeAllAdoptionRequests(onData: (rows: any[]) => void): Unsubscribe {
+  return subscribeResource(
+    'adoption_requests',
+    async () => {
+      const rows = await apiFetch<any[]>('/adoption-requests');
+      return Array.isArray(rows) ? rows : [];
+    },
+    onData,
+    []
+  );
+}
+
+export function subscribeMyAdoptionRequests(
+  _uid: string,
+  onData: (rows: any[]) => void
+): Unsubscribe {
+  return subscribeResource(
+    'adoption_requests',
+    async () => {
+      const rows = await apiFetch<any[]>('/adoption-requests/mine');
+      return Array.isArray(rows) ? rows : [];
+    },
+    onData,
+    []
+  );
+}
+
+export async function createAdoptionRequest(
+  _uid: string,
+  input: Record<string, any>
+): Promise<any> {
+  const saved = await apiFetch('/adoption-requests', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  notifySubscribers('adoption_requests');
+  notifySubscribers('emails');
+  return saved;
+}
+
+export async function updateAdoptionRequestStatus(
+  id: string,
+  status: 'pending' | 'meetup_scheduled' | 'approved' | 'rejected',
+  adminReply?: string
+): Promise<any> {
+  const res = await apiFetch(`/adoption-requests/${encodeURIComponent(id)}/status`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      status,
+      ...(adminReply !== undefined ? { admin_reply: adminReply } : {}),
+    }),
+  });
+  notifySubscribers('adoption_requests');
+  notifySubscribers('adoptions');
+  notifySubscribers('emails');
+  return res;
+}
+
+export async function sendAdoptionRequestReminder(
+  id: string,
+  message = ''
+): Promise<{
+  success: boolean;
+  to: string;
+  smtp_delivered: boolean;
+  smtp_configured: boolean;
+  smtp_error?: string;
+  reminder_sent_at: string;
+}> {
+  const res = await apiFetch(`/adoption-requests/${encodeURIComponent(id)}/remind`, {
+    method: 'POST',
+    body: JSON.stringify({ message }),
+  });
+  notifySubscribers('adoption_requests');
+  notifySubscribers('emails');
+  return res;
+}
+
+export async function deleteAdoptionRequest(id: string): Promise<void> {
+  await apiFetch(`/adoption-requests/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  notifySubscribers('adoption_requests');
 }
 
 // --- USERS & EMAILS ---
